@@ -1,7 +1,6 @@
 import os
-import sqlite3
-from contextlib import closing
 
+from psycopg_pool import AsyncConnectionPool
 from telegram import InlineKeyboardButton as Btn
 from telegram import InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.error import BadRequest
@@ -17,49 +16,59 @@ from telegram.ext import (
 from jalali import MONTHS, WEEKDAYS, fa, first_weekday, month_length, today_jalali
 
 TOKEN = os.environ["BOT_TOKEN"]
-DB_PATH = os.environ.get("DB_PATH", "planner.db")
+DATABASE_URL = os.environ["DATABASE_URL"]
 BLANK = "\u2800"  # خانهٔ خالی در تقویم
 
 BTN_PLANNER = "📋 پلنر"
 BTN_HABITS = "✅ هبیت ترکر"
 
 
-# ---------- دیتابیس ----------
-def run_sql(sql: str, params: tuple = ()) -> list:
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        with conn:
-            return conn.execute(sql, params).fetchall()
+# ---------- دیتابیس (PostgreSQL) ----------
+pool: AsyncConnectionPool | None = None
 
 
-def init_db() -> None:
-    folder = os.path.dirname(DB_PATH)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    run_sql(
-        """CREATE TABLE IF NOT EXISTS tasks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chat_id INTEGER NOT NULL,
-            jy INTEGER NOT NULL,
-            jm INTEGER NOT NULL,
-            jd INTEGER NOT NULL,
-            text TEXT NOT NULL
-        )"""
-    )
+async def init_db(app: Application) -> None:
+    global pool
+    pool = AsyncConnectionPool(DATABASE_URL, min_size=1, max_size=5, open=False)
+    await pool.open(wait=True, timeout=30)
+    async with pool.connection() as conn:
+        await conn.execute(
+            """CREATE TABLE IF NOT EXISTS tasks (
+                id BIGSERIAL PRIMARY KEY,
+                chat_id BIGINT NOT NULL,
+                jy INT NOT NULL,
+                jm INT NOT NULL,
+                jd INT NOT NULL,
+                text TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )"""
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS tasks_day_idx ON tasks (chat_id, jy, jm, jd)"
+        )
 
 
-def get_tasks(chat_id: int, jy: int, jm: int, jd: int) -> list[str]:
-    rows = run_sql(
-        "SELECT text FROM tasks WHERE chat_id=? AND jy=? AND jm=? AND jd=? ORDER BY id",
-        (chat_id, jy, jm, jd),
-    )
+async def close_db(app: Application) -> None:
+    if pool is not None:
+        await pool.close()
+
+
+async def get_tasks(chat_id: int, jy: int, jm: int, jd: int) -> list[str]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT text FROM tasks WHERE chat_id=%s AND jy=%s AND jm=%s AND jd=%s ORDER BY id",
+            (chat_id, jy, jm, jd),
+        )
+        rows = await cur.fetchall()
     return [r[0] for r in rows]
 
 
-def add_task(chat_id: int, jy: int, jm: int, jd: int, text: str) -> None:
-    run_sql(
-        "INSERT INTO tasks (chat_id, jy, jm, jd, text) VALUES (?, ?, ?, ?, ?)",
-        (chat_id, jy, jm, jd, text),
-    )
+async def add_task(chat_id: int, jy: int, jm: int, jd: int, text: str) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO tasks (chat_id, jy, jm, jd, text) VALUES (%s, %s, %s, %s, %s)",
+            (chat_id, jy, jm, jd, text),
+        )
 
 
 # ---------- دکمه‌ها ----------
@@ -121,9 +130,9 @@ def calendar_keyboard(jy: int, jm: int):
 
 
 # ---------- متن وظایف ----------
-def tasks_text(chat_id: int, jy: int, jm: int, jd: int) -> str:
+async def tasks_text(chat_id: int, jy: int, jm: int, jd: int) -> str:
     title = f"📅 {fa(jd)} {MONTHS[jm - 1]} {fa(jy)}"
-    tasks = get_tasks(chat_id, jy, jm, jd)
+    tasks = await get_tasks(chat_id, jy, jm, jd)
     if not tasks:
         return f"{title}\n\n📭 برای این روز وظیفه‌ای ثبت نشده."
     lines = [f"{fa(i)}. {t}" for i, t in enumerate(tasks, 1)]
@@ -156,7 +165,7 @@ async def clear_planner(chat_id: int, context):
 
 async def update_tasks_message(chat_id: int, context, jy: int, jm: int, jd: int):
     context.user_data["sel"] = (jy, jm, jd)
-    text = tasks_text(chat_id, jy, jm, jd)
+    text = await tasks_text(chat_id, jy, jm, jd)
     msg_id = context.user_data.get("tasks_msg")
     if msg_id:
         try:
@@ -176,7 +185,9 @@ async def open_planner(chat_id: int, context):
     cal = await context.bot.send_message(
         chat_id, "📋 پلنر", reply_markup=calendar_keyboard(jy, jm)
     )
-    tasks = await context.bot.send_message(chat_id, tasks_text(chat_id, jy, jm, jd))
+    tasks = await context.bot.send_message(
+        chat_id, await tasks_text(chat_id, jy, jm, jd)
+    )
     context.user_data["cal_msg"] = cal.message_id
     context.user_data["tasks_msg"] = tasks.message_id
 
@@ -282,7 +293,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = message.text.strip()[:300]
     jy, jm, jd = context.user_data.get("sel") or today_jalali()
 
-    add_task(chat_id, jy, jm, jd, text)
+    await add_task(chat_id, jy, jm, jd, text)
     context.user_data["awaiting"] = False
     await delete_quietly(message)
     msg_id = context.user_data.pop("prompt_msg", None)
@@ -293,8 +304,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- راه‌اندازی ----------
 def main():
-    init_db()
-    app = Application.builder().token(TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .post_init(init_db)
+        .post_shutdown(close_db)
+        .build()
+    )
     private = filters.ChatType.PRIVATE
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(on_button))
