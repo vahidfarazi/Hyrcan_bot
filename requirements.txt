@@ -1,2 +1,3 @@
 python-telegram-bot>=21
 psycopg[binary,pool]>=3.2
+aiohttp>=3.9
