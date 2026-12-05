@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>پلنر هیرکان</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #F6F8F6;
+  --surface: #FFFFFF;
+  --ink: #14201B;
+  --muted: #6F7B74;
+  --line: #E2E8E4;
+  --accent: #1F6F54;
+  --accent-ink: #FFFFFF;
+  --soft: #E1F0E8;
+  --font: "Vazirmatn", "IRANSansX", "Noto Sans Arabic", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0D1411;
+    --surface: #141D19;
+    --ink: #E9F0EB;
+    --muted: #8A968F;
+    --line: #232E29;
+    --accent: #5CC98A;
+    --accent-ink: #0B1A12;
+    --soft: #1A2B22;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F6F8F6; --surface: #FFFFFF; --ink: #14201B; --muted: #6F7B74;
+  --line: #E2E8E4; --accent: #1F6F54; --accent-ink: #FFFFFF; --soft: #E1F0E8;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0D1411; --surface: #141D19; --ink: #E9F0EB; --muted: #8A968F;
+  --line: #232E29; --accent: #5CC98A; --accent-ink: #0B1A12; --soft: #1A2B22;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font); }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+
+.app { max-width: 480px; margin: 0 auto; height: 100dvh; display: flex; flex-direction: column; position: relative; overflow: hidden; overflow: clip; }
+.screen { flex: 1; overflow-y: auto; padding: 20px 20px 160px; display: none; }
+.screen.on { display: block; }
+
+/* ---------- سربرگ ---------- */
+.head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 18px; }
+.title { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+.title small { font-size: 15px; font-weight: 400; color: var(--muted); margin-inline-start: 8px; }
+.nav { display: flex; align-items: center; gap: 2px; }
+.icon-btn { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px; color: var(--muted); }
+.icon-btn:active { background: var(--soft); }
+.text-btn { height: 40px; padding: 0 10px; border-radius: 12px; font-size: 14px; color: var(--accent); font-weight: 600; }
+.text-btn:active { background: var(--soft); }
+
+/* ---------- تقویم ---------- */
+.week, .grid { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.week span { font-size: 12px; color: var(--muted); padding: 6px 0 8px; }
+.day { position: relative; height: 46px; display: grid; place-items: center; font-size: 16px; font-variant-numeric: tabular-nums; }
+.day > b { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-weight: 500; transition: background .15s, color .15s; }
+.day.today > b { color: var(--accent); font-weight: 700; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.day.sel > b { background: var(--accent); color: var(--accent-ink); font-weight: 700; box-shadow: none; }
+.day.dot::after { content: ""; position: absolute; bottom: 1px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.day.sel.dot::after { background: var(--muted); }
+.day.blank { pointer-events: none; }
+
+/* ---------- وظایف ---------- */
+.day-head { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.day-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
+.progress-text { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+.bar { height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .25s ease; }
+.tasks { list-style: none; margin: 8px 0 0; padding: 0; }
+.task { display: flex; align-items: center; gap: 14px; min-height: 56px; border-bottom: 1px solid var(--line); }
+.check { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1.75px solid var(--muted); display: grid; place-items: center; transition: background .15s, border-color .15s; }
+.check svg { width: 14px; height: 14px; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; }
+.task.done .check { background: var(--accent); border-color: var(--accent); }
+.task.done .check svg { opacity: 1; transform: scale(1); stroke: var(--accent-ink); }
+.task-text { flex: 1; font-size: 16px; line-height: 1.5; text-align: start; }
+.task.done .task-text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
+.empty { padding: 28px 4px; color: var(--muted); font-size: 15px; line-height: 1.8; }
+.empty strong { display: block; color: var(--ink); font-weight: 600; font-size: 16px; }
+
+.fab { position: absolute; inset-inline-end: 20px; bottom: calc(84px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0,0,0,.18); z-index: 5; transition: transform .12s; }
+.fab:active { transform: scale(.94); }
+.fab svg { width: 24px; height: 24px; stroke: var(--accent-ink); }
+
+/* ---------- عادت‌ها ---------- */
+.habit { padding: 16px 0; border-bottom: 1px solid var(--line); }
+.habit-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+.habit-name { font-size: 16px; font-weight: 600; }
+.habit-streak { font-size: 13px; color: var(--muted); }
+.dots { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.dots span { font-size: 11px; color: var(--muted); padding-bottom: 6px; }
+.dots span.now { color: var(--accent); font-weight: 700; }
+.dot-btn { width: 28px; height: 28px; margin: 0 auto; border-radius: 50%; border: 1.5px solid var(--line); transition: background .15s, border-color .15s; }
+.dot-btn.on { background: var(--accent); border-color: var(--accent); }
+
+/* ---------- اشتراک ---------- */
+.sub-status { margin-top: 6px; font-size: 16px; line-height: 1.8; }
+.sub-status strong { font-size: 22px; display: block; margin-bottom: 2px; }
+.field { margin-top: 28px; }
+.field label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+.input { width: 100%; height: 50px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 14px; padding: 0 16px; font: inherit; font-size: 16px; }
+.input.ltr { direction: ltr; text-align: left; letter-spacing: .04em; }
+.primary { width: 100%; height: 50px; margin-top: 12px; border-radius: 14px; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 16px; }
+.primary:active { opacity: .88; }
+
+/* ---------- نوار پایین ---------- */
+.tabs { position: absolute; inset-inline: 0; bottom: 0; display: grid; grid-template-columns: repeat(3, 1fr); background: var(--bg); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 4; }
+.tab { height: 68px; display: grid; place-items: center; align-content: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.tab svg { width: 24px; height: 24px; stroke: currentColor; }
+.tab.on { color: var(--accent); font-weight: 700; }
+
+/* ---------- برگهٔ افزودن ---------- */
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,.4); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 8; }
+.scrim.on { opacity: 1; pointer-events: auto; }
+.sheet { position: absolute; inset-inline: 0; bottom: 0; background: var(--surface); border-radius: 22px 22px 0 0; padding: 14px 20px calc(22px + env(safe-area-inset-bottom)); transform: translateY(105%); visibility: hidden; transition: transform .25s ease, visibility 0s linear .25s; z-index: 9; }
+.sheet.on { transform: none; visibility: visible; transition: transform .25s ease; }
+.grab { width: 40px; height: 4px; border-radius: 4px; background: var(--line); margin: 0 auto 16px; }
+.sheet h3 { margin: 0 0 14px; font-size: 17px; }
+
+.toast { position: absolute; inset-inline: 20px; bottom: calc(160px + env(safe-area-inset-bottom)); background: var(--ink); color: var(--bg); padding: 12px 16px; border-radius: 12px; font-size: 14px; text-align: center; opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 12; }
+.toast.on { opacity: 1; transform: none; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- پلنر -->
+  <section class="screen on" id="s-planner" aria-label="پلنر">
+    <div class="head">
+      <h1 class="title" id="monthTitle"></h1>
+      <div class="nav">
+        <button class="icon-btn" id="prevM" aria-label="ماه قبل"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
+        <button class="icon-btn" id="nextM" aria-label="ماه بعد"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <button class="text-btn" id="goToday">امروز</button>
+      </div>
+    </div>
+    <div class="week" aria-hidden="true"><span>ش</span><span>ی</span><span>د</span><span>س</span><span>چ</span><span>پ</span><span>ج</span></div>
+    <div class="grid" id="grid"></div>
+
+    <div class="day-head">
+      <h2 id="dayTitle"></h2>
+      <p class="progress-text" id="progressText"></p>
+      <div class="bar"><i id="barFill"></i></div>
+    </div>
+    <ul class="tasks" id="tasks"></ul>
+    <div class="empty" id="empty" hidden><strong>برای این روز کاری ثبت نشده است.</strong>با دکمهٔ + یک کار جدید اضافه کنید.</div>
+  </section>
+
+  <!-- عادت‌ها -->
+  <section class="screen" id="s-habits" aria-label="عادت‌ها">
+    <div class="head"><h1 class="title">عادت‌ها</h1></div>
+    <div id="habits"></div>
+  </section>
+
+  <!-- اشتراک -->
+  <section class="screen" id="s-account" aria-label="اشتراک">
+    <div class="head"><h1 class="title">اشتراک</h1></div>
+    <p class="sub-status"><strong>فعال است</strong><span id="subLine"></span></p>
+    <div class="field">
+      <label for="keyInput">کلید جدید برای تمدید</label>
+      <input class="input ltr" id="keyInput" placeholder="HYR-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false">
+      <button class="primary" id="keyBtn">تمدید اشتراک</button>
+    </div>
+  </section>
+
+  <button class="fab" id="fab" aria-label="کار جدید"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+
+  <nav class="tabs" aria-label="بخش‌ها">
+    <button class="tab on" data-tab="planner"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>پلنر</button>
+    <button class="tab" data-tab="habits"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.5 2.5 4.5-5"/></svg>عادت‌ها</button>
+    <button class="tab" data-tab="account"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="14.5" r="4"/><path d="M11.5 11.5L19 4M16 7l2.5 2.5"/></svg>اشتراک</button>
+  </nav>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="sheet" id="sheet" role="dialog" aria-label="کار جدید">
+    <div class="grab"></div>
+    <h3 id="sheetTitle"></h3>
+    <input class="input" id="taskInput" placeholder="چه کاری باید انجام شود؟" maxlength="300" autocomplete="off">
+    <button class="primary" id="addBtn">افزودن کار</button>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+</div>
+
+<script>
+/* ---------- مینی‌اپ تلگرام ---------- */
+(function () {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (!tg) return;
+  const root = document.documentElement;
+  const apply = () => {
+    if (tg.colorScheme) root.dataset.theme = tg.colorScheme;
+    try {
+      const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
+      tg.setHeaderColor(bg);
+      tg.setBackgroundColor(bg);
+    } catch (e) {}
+  };
+  tg.ready();
+  tg.expand();
+  apply();
+  tg.onEvent("themeChanged", apply);
+})();
+</script>
+<script>
+const $ = (s) => document.querySelector(s);
+const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
+const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+
+/* ---------- تقویم شمسی با Intl ---------- */
+const pfmt = new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-latn", { timeZone: "UTC", year: "numeric", month: "numeric", day: "numeric" });
+function jp(date) {
+  const p = {};
+  for (const x of pfmt.formatToParts(date)) if (x.type !== "literal") p[x.type] = +x.value;
+  return { y: p.year, m: p.month, d: p.day };
+}
+const G = (y, m, d) => new Date(Date.UTC(y, m - 1, d, 12));
+const addDays = (dt, n) => new Date(dt.getTime() + n * 86400000);
+const firstOfMonth = (dt) => addDays(dt, -(jp(dt).d - 1));
+const key = (dt) => { const j = jp(dt); return j.y + "-" + j.m + "-" + j.d; };
+const sat0 = (dt) => (dt.getUTCDay() + 1) % 7;          // شنبه = 0
+function todayDate() {
+  const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()).split("-").map(Number);
+  return G(y, m, d);
+}
+function monthDays(first) {
+  const out = [];
+  const m = jp(first).m;
+  for (let dt = first; jp(dt).m === m; dt = addDays(dt, 1)) out.push(dt);
+  return out;
+}
+const label = (dt) => { const j = jp(dt); return fa(j.d) + " " + MONTHS[j.m - 1]; };
+
+/* ---------- وضعیت و داده نمونه ---------- */
+const today = todayDate();
+let view = firstOfMonth(today);
+let sel = today;
+const tasks = {};
+const seed = (offset, items) => { tasks[key(addDays(today, offset))] = items.map(([t, done]) => ({ t, done })); };
+seed(0, [["مرور گزارش هفته", true], ["تماس با دکتر", false], ["خرید نان و میوه", false]]);
+seed(1, [["جلسهٔ پروژه", false]]);
+seed(3, [["تمرین زبان", false], ["پرداخت قبض‌ها", false]]);
+seed(-2, [["ارسال فایل‌ها", true]]);
+
+/* ---------- نمایش تقویم ---------- */
+function renderCalendar() {
+  const j = jp(view);
+  $("#monthTitle").innerHTML = MONTHS[j.m - 1] + "<small>" + fa(j.y) + "</small>";
+  const grid = $("#grid");
+  grid.innerHTML = "";
+  for (let i = 0; i < sat0(view); i++) grid.insertAdjacentHTML("beforeend", '<div class="day blank"></div>');
+  for (const dt of monthDays(view)) {
+    const k = key(dt);
+    const b = document.createElement("button");
+    b.className = "day" + (k === key(today) ? " today" : "") + (k === key(sel) ? " sel" : "") + ((tasks[k] || []).length ? " dot" : "");
+    b.innerHTML = "<b>" + fa(jp(dt).d) + "</b>";
+    b.setAttribute("aria-label", label(dt));
+    b.onclick = () => { sel = dt; renderCalendar(); renderTasks(); };
+    grid.appendChild(b);
+  }
+}
+
+/* ---------- نمایش کارها ---------- */
+const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+function renderTasks() {
+  const list = tasks[key(sel)] || [];
+  $("#dayTitle").textContent = (key(sel) === key(today) ? "امروز، " : "") + label(sel);
+  const done = list.filter((x) => x.done).length;
+  $("#progressText").textContent = list.length ? fa(done) + " از " + fa(list.length) + " کار انجام شد" : "کاری ثبت نشده";
+  $("#barFill").style.width = list.length ? (done / list.length) * 100 + "%" : "0";
+  $("#empty").hidden = list.length > 0;
+  const ul = $("#tasks");
+  ul.innerHTML = "";
+  list.forEach((x, i) => {
+    const li = document.createElement("li");
+    li.className = "task" + (x.done ? " done" : "");
+    li.innerHTML = '<button class="check" aria-label="تغییر وضعیت">' + CHECK + '</button><span class="task-text"></span>';
+    li.querySelector(".task-text").textContent = x.t;
+    li.querySelector(".check").onclick = () => { x.done = !x.done; renderTasks(); };
+    ul.appendChild(li);
+  });
+}
+
+/* ---------- عادت‌ها (هفت روز اخیر؛ قدیمی‌ترین سمت راست، امروز سمت چپ) ---------- */
+const WD = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
+const habits = [
+  { n: "نوشیدن آب", d: [1, 0, 1, 1, 1, 1, 1] },
+  { n: "مطالعهٔ بیست دقیقه", d: [0, 1, 1, 0, 1, 0, 1] },
+  { n: "پیاده‌روی", d: [0, 0, 0, 0, 0, 0, 0] },
+];
+function renderHabits() {
+  const wrap = $("#habits");
+  wrap.innerHTML = "";
+  habits.forEach((h) => {
+    let streak = 0;
+    for (let i = 6; i >= 0 && h.d[i]; i--) streak++;
+    const el = document.createElement("div");
+    el.className = "habit";
+    el.innerHTML = '<div class="habit-top"><span class="habit-name"></span><span class="habit-streak">' + (streak ? fa(streak) + " روز پیاپی" : "امروز را شروع کنید") + '</span></div><div class="dots"></div>';
+    el.querySelector(".habit-name").textContent = h.n;
+    const dots = el.querySelector(".dots");
+    for (let i = 0; i < 7; i++) {
+      const w = WD[sat0(addDays(today, i - 6))];
+      dots.insertAdjacentHTML("beforeend", '<span class="' + (i === 6 ? "now" : "") + '">' + w + "</span>");
+    }
+    for (let i = 0; i < 7; i++) {
+      const b = document.createElement("button");
+      b.className = "dot-btn" + (h.d[i] ? " on" : "");
+      b.setAttribute("aria-label", WD[sat0(addDays(today, i - 6))]);
+      b.onclick = () => { h.d[i] = h.d[i] ? 0 : 1; renderHabits(); };
+      dots.appendChild(b);
+    }
+    wrap.appendChild(el);
+  });
+}
+
+/* ---------- اشتراک ---------- */
+const end = addDays(today, 29);
+$("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
+
+/* ---------- برگه و دکمه‌ها ---------- */
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("on");
+  clearTimeout(toast.id);
+  toast.id = setTimeout(() => t.classList.remove("on"), 1800);
+}
+function openSheet() {
+  $("#sheetTitle").textContent = "کار جدید برای " + label(sel);
+  $("#scrim").classList.add("on");
+  $("#sheet").classList.add("on");
+  setTimeout(() => $("#taskInput").focus(), 220);
+}
+function closeSheet() {
+  $("#scrim").classList.remove("on");
+  $("#sheet").classList.remove("on");
+  $("#taskInput").blur();
+}
+function addTask() {
+  const v = $("#taskInput").value.trim();
+  if (!v) return;
+  const k = key(sel);
+  (tasks[k] = tasks[k] || []).push({ t: v, done: false });
+  $("#taskInput").value = "";
+  closeSheet();
+  renderCalendar();
+  renderTasks();
+}
+$("#fab").onclick = openSheet;
+$("#scrim").onclick = closeSheet;
+$("#addBtn").onclick = addTask;
+$("#taskInput").addEventListener("keydown", (e) => { if (e.key === "Enter") addTask(); });
+$("#prevM").onclick = () => { view = firstOfMonth(addDays(view, -1)); renderCalendar(); };
+$("#nextM").onclick = () => { view = firstOfMonth(addDays(view, 32)); renderCalendar(); };
+$("#goToday").onclick = () => { view = firstOfMonth(today); sel = today; renderCalendar(); renderTasks(); };
+$("#keyBtn").onclick = () => toast("این فقط پیش‌نمایش است و کلید ثبت نمی‌شود");
+
+document.querySelectorAll(".tab").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("on", s.id === "s-" + b.dataset.tab));
+    $("#fab").style.display = b.dataset.tab === "planner" ? "grid" : "none";
+  };
+});
+
+renderCalendar();
+renderTasks();
+renderHabits();
+</script>
+</body>
+        </html>
