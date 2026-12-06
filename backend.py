@@ -96,6 +96,12 @@ async def init_db() -> None:
         )
         await conn.execute("CREATE INDEX IF NOT EXISTS habits_chat_idx ON habits (chat_id)")
         await conn.execute("CREATE INDEX IF NOT EXISTS habit_logs_chat_idx ON habit_logs (chat_id)")
+        for ddl in (
+            "ALTER TABLE habits ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE habits ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'build'",
+            "ALTER TABLE habits ADD COLUMN IF NOT EXISTS goal INT",
+        ):
+            await conn.execute(ddl)
         await conn.execute(
             """CREATE TABLE IF NOT EXISTS licenses (
                 id BIGSERIAL PRIMARY KEY,
@@ -613,23 +619,24 @@ async def api_delete_task(request: web.Request) -> web.Response:
 # ======================================================================
 # عادت‌ها
 # ======================================================================
-HABIT_COLORS = {"green", "blue", "orange", "red", "purple", "teal", "pink", "yellow"}
-MAX_HABITS, MAX_HABIT_NAME, MAX_ICON, LOG_DAYS = 30, 60, 8, 365
+HABIT_COLORS = {"red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky",
+                "blue", "indigo", "purple", "fuchsia", "pink", "rose", "brown", "slate"}
+HABIT_KINDS = {"build", "quit"}
+MAX_HABITS, MAX_HABIT_NAME, MAX_ICON, MAX_HDESC, LOG_DAYS, MAX_GOAL = 30, 60, 8, 300, 365, 3650
 
 
 async def get_habits(chat_id: int) -> list[tuple]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id, name, color, icon FROM habits WHERE chat_id=%s ORDER BY id", (chat_id,)
-        )
+            "SELECT id, name, color, icon, description, kind, goal, created_at::date FROM habits "
+            "WHERE chat_id=%s ORDER BY id", (chat_id,))
         return await cur.fetchall()
 
 
 async def get_habit_logs(chat_id: int) -> list[tuple]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT habit_id, log_date FROM habit_logs WHERE chat_id=%s", (chat_id,)
-        )
+            "SELECT habit_id, log_date FROM habit_logs WHERE chat_id=%s", (chat_id,))
         return await cur.fetchall()
 
 
@@ -639,57 +646,52 @@ async def count_habits(chat_id: int) -> int:
         return (await cur.fetchone())[0]
 
 
-async def create_habit(chat_id: int, name: str, color: str, icon: str) -> int:
+async def create_habit(chat_id: int, name: str, color: str, icon: str, desc: str, kind: str, goal) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO habits (chat_id, name, color, icon) VALUES (%s, %s, %s, %s) RETURNING id",
-            (chat_id, name, color, icon),
-        )
+            "INSERT INTO habits (chat_id, name, color, icon, description, kind, goal) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (chat_id, name, color, icon, desc, kind, goal))
         return (await cur.fetchone())[0]
 
 
 async def update_habit(chat_id: int, habit_id: int, changes: dict) -> bool:
-    # نام ستون‌ها ثابت است (name/color/icon) و از ورودی کاربر ساخته نمی‌شود
-    cols = [c for c in ("name", "color", "icon") if c in changes]
+    # نام ستون‌ها ثابت است و از ورودی کاربر ساخته نمی‌شود
+    cols = [c for c in ("name", "color", "icon", "description", "kind", "goal") if c in changes]
     if not cols:
         return False
     sets = ", ".join(f"{c}=%s" for c in cols)
     params = [changes[c] for c in cols] + [habit_id, chat_id]
     async with pool.connection() as conn:
         cur = await conn.execute(
-            f"UPDATE habits SET {sets} WHERE id=%s AND chat_id=%s RETURNING id", tuple(params)
-        )
+            f"UPDATE habits SET {sets} WHERE id=%s AND chat_id=%s RETURNING id", tuple(params))
         return bool(await cur.fetchone())
 
 
 async def delete_habit(chat_id: int, habit_id: int) -> bool:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "DELETE FROM habits WHERE id=%s AND chat_id=%s RETURNING id", (habit_id, chat_id)
-        )
+            "DELETE FROM habits WHERE id=%s AND chat_id=%s RETURNING id", (habit_id, chat_id))
         return bool(await cur.fetchone())
 
 
 async def habit_owned(chat_id: int, habit_id: int) -> bool:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT 1 FROM habits WHERE id=%s AND chat_id=%s", (habit_id, chat_id)
-        )
+            "SELECT 1 FROM habits WHERE id=%s AND chat_id=%s", (habit_id, chat_id))
         return bool(await cur.fetchone())
 
 
 async def set_habit_log(chat_id: int, habit_id: int, day: date, done: bool) -> None:
+    # برای «ساختن عادت» یعنی انجام شد؛ برای «ترک عادت» یعنی لغزش
     async with pool.connection() as conn:
         if done:
             await conn.execute(
                 "INSERT INTO habit_logs (habit_id, chat_id, log_date) VALUES (%s, %s, %s) "
-                "ON CONFLICT DO NOTHING",
-                (habit_id, chat_id, day),
-            )
+                "ON CONFLICT DO NOTHING", (habit_id, chat_id, day))
         else:
             await conn.execute(
-                "DELETE FROM habit_logs WHERE habit_id=%s AND log_date=%s", (habit_id, day)
-            )
+                "DELETE FROM habit_logs WHERE habit_id=%s AND log_date=%s", (habit_id, day))
 
 
 def streaks(days: set, today: date) -> tuple[int, int]:
@@ -708,6 +710,19 @@ def streaks(days: set, today: date) -> tuple[int, int]:
     return cur, best
 
 
+def habit_done_days(kind: str, created: date, logs: set, today: date) -> set:
+    """روزهای «انجام‌شده» (۳۶۵ روز اخیر).
+    ساختن عادت: روزهایی که ثبت شده‌اند.
+    ترک عادت: همهٔ روزها از ساخت تا امروز، به‌جز روزهایی که لغزش ثبت شده."""
+    window = today - timedelta(days=LOG_DAYS - 1)
+    if kind == "quit":
+        start = max(created, window)
+        n = (today - start).days
+        return {start + timedelta(days=i) for i in range(n + 1)} - logs
+    # ساختن عادت: ثبت روزهای گذشته (حتی قبل از ساخته‌شدن عادت) مجاز است
+    return {d for d in logs if d >= window}
+
+
 def clean_habit_name(v):
     if not isinstance(v, str) or not v.strip():
         return BAD
@@ -724,16 +739,41 @@ def clean_icon(v):
     return v.strip()
 
 
+def clean_hdesc(v):
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        return BAD
+    return v.strip()[:MAX_HDESC]
+
+
+def clean_kind(v):
+    return v if isinstance(v, str) and v in HABIT_KINDS else BAD
+
+
+def clean_goal(v):
+    """هدف روزهای پیاپی. null یا ۰ یعنی بدون هدف."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_GOAL:
+        return BAD
+    return v or None
+
+
 def today_iran() -> date:
     return datetime.now(IRAN_TZ).date()
 
 
 def habit_json(row, logs: list, today: date) -> dict:
-    hid, name, color, icon = row
-    days = set(logs)
-    cur, best = streaks(days, today)
-    return {"id": hid, "name": name, "color": color, "icon": icon, "streak": cur, "best": best,
-            "done_today": today in days, "logs": [d.isoformat() for d in sorted(days)]}
+    hid, name, color, icon, desc, kind, goal, created = row
+    logs_set = set(logs)
+    done = habit_done_days(kind, created, logs_set, today)
+    cur, best = streaks(done, today)
+    return {"id": hid, "name": name, "color": color, "icon": icon, "description": desc or "",
+            "kind": kind, "goal": goal, "created": created.isoformat(),
+            "streak": cur, "best": best, "done_today": today in done,
+            "done": sorted(d.isoformat() for d in done),
+            "logs": sorted(d.isoformat() for d in logs_set)}
 
 
 async def api_list_habits(request: web.Request) -> web.Response:
@@ -755,15 +795,17 @@ async def api_create_habit(request: web.Request) -> web.Response:
     data = await read_json(request)
     if data is None:
         return jerr(400, "bad_request")
-    name = clean_habit_name(data.get("name"))
-    color = clean_hcolor(data.get("color", "green"))
-    icon = clean_icon(data.get("icon", "⭐"))
-    if name is BAD or color is BAD or icon is BAD:
+    vals = (clean_habit_name(data.get("name")), clean_hcolor(data.get("color", "green")),
+            clean_icon(data.get("icon", "⭐")), clean_hdesc(data.get("description")),
+            clean_kind(data.get("kind", "build")), clean_goal(data.get("goal")))
+    if any(v is BAD for v in vals):
         return jerr(400, "bad_request")
     if await count_habits(uid) >= MAX_HABITS:
         return jerr(400, "too_many")
-    hid = await create_habit(uid, name, color, icon)
-    return web.json_response(habit_json((hid, name, color, icon), [], today_iran()))
+    name, color, icon, desc, kind, goal = vals
+    hid = await create_habit(uid, name, color, icon, desc, kind, goal)
+    today = today_iran()
+    return web.json_response(habit_json((hid, name, color, icon, desc, kind, goal, today), [], today))
 
 
 async def api_update_habit(request: web.Request) -> web.Response:
@@ -776,7 +818,8 @@ async def api_update_habit(request: web.Request) -> web.Response:
     if data is None:
         return jerr(400, "bad_request")
     changes = {}
-    for key, clean in (("name", clean_habit_name), ("color", clean_hcolor), ("icon", clean_icon)):
+    for key, clean in (("name", clean_habit_name), ("color", clean_hcolor), ("icon", clean_icon),
+                       ("description", clean_hdesc), ("kind", clean_kind), ("goal", clean_goal)):
         if key in data:
             v = clean(data[key])
             if v is BAD:
@@ -817,7 +860,7 @@ async def api_log_habit(request: web.Request) -> web.Response:
     except ValueError:
         return jerr(400, "bad_request")
     today = today_iran()
-    if day > today or day < today - timedelta(days=LOG_DAYS):
+    if day > today or day < today - timedelta(days=LOG_DAYS - 1):
         return jerr(400, "date_out_of_range")
     hid = int(request.match_info["id"])
     if not await habit_owned(uid, hid):
