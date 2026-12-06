@@ -75,3 +75,14 @@ def first_weekday(jy: int, jm: int) -> int:
     offset = (jm - 1) * 31 if jm <= 7 else 186 + (jm - 7) * 30
     first = new_year_date(jy) + timedelta(days=offset)
     return (first.weekday() + 2) % 7
+
+
+def jalali_to_gregorian(jy: int, jm: int, jd: int) -> date:
+    offset = (jm - 1) * 31 if jm <= 7 else 186 + (jm - 7) * 30
+    return new_year_date(jy) + timedelta(days=offset + jd - 1)
+
+
+def jalali_to_date(jy: int, jm: int, jd: int) -> date:
+    """تاریخ میلادیِ یک روز شمسی."""
+    offset = (jm - 1) * 31 if jm <= 7 else 186 + (jm - 7) * 30
+    return new_year_date(jy) + timedelta(days=offset + jd - 1)
