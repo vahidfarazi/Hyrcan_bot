@@ -1,12 +1,6 @@
 import html
-import os
-import re
-import secrets
-import time
 from datetime import datetime, timezone
 
-from aiohttp import web
-from psycopg_pool import AsyncConnectionPool
 from telegram import InlineKeyboardButton as Btn
 from telegram import (
     InlineKeyboardMarkup,
@@ -27,200 +21,40 @@ from telegram.ext import (
     filters,
 )
 
-from jalali import (
-    IRAN_TZ,
-    MONTHS,
-    WEEKDAYS,
-    fa,
-    first_weekday,
-    gregorian_to_jalali,
-    month_length,
-    today_jalali,
+from backend import (
+    ADMIN_ID,
+    KEY_RE,
+    SUPPORT_CONTACT,
+    TOKEN,
+    WEBAPP_URL,
+    close_db,
+    create_key,
+    create_task,
+    date_text,
+    get_expiry,
+    get_tasks,
+    has_access,
+    init_db,
+    list_keys,
+    note_fail,
+    revoke_key,
+    start_web,
+    too_many_fails,
+    use_key,
 )
-
-TOKEN = os.environ["BOT_TOKEN"]
-DATABASE_URL = os.environ["DATABASE_URL"]
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or 0)  # شناسهٔ عددی تلگرام صاحب ربات
-SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT", "")  # مثلاً @my_support (اختیاری)
-_railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
-WEBAPP_URL = (
-    os.environ.get("WEBAPP_URL") or (f"https://{_railway_domain}" if _railway_domain else "")
-).rstrip("/")  # اگر خالی باشد از دامنهٔ خودکار Railway استفاده می‌شود
-PORT = int(os.environ.get("PORT", "8080"))
-INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+from jalali import MONTHS, WEEKDAYS, fa, first_weekday, month_length, today_jalali
 
 BLANK = "\u2800"  # خانهٔ خالی در تقویم
 BTN_PLANNER = "📋 پلنر"
 BTN_HABITS = "✅ هبیت ترکر"
 
-KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # بدون حروف و عددهای شبیه هم
-KEY_RE = re.compile(r"HYR-([A-HJ-NP-Z2-9]{5}-){2}[A-HJ-NP-Z2-9]{5}")
-MAX_FAILS, FAIL_WINDOW = 5, 600  # ۵ تلاش اشتباه در ۱۰ دقیقه
-FAILS: dict[int, list[float]] = {}
-
-
-# ======================================================================
-# دیتابیس (PostgreSQL)
-# ======================================================================
-pool: AsyncConnectionPool | None = None
-
-
-async def init_db(app: Application) -> None:
-    global pool
-    pool = AsyncConnectionPool(DATABASE_URL, min_size=1, max_size=5, open=False)
-    await pool.open(wait=True, timeout=30)
-    async with pool.connection() as conn:
-        await conn.execute(
-            """CREATE TABLE IF NOT EXISTS tasks (
-                id BIGSERIAL PRIMARY KEY,
-                chat_id BIGINT NOT NULL,
-                jy INT NOT NULL,
-                jm INT NOT NULL,
-                jd INT NOT NULL,
-                text TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )"""
-        )
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS tasks_day_idx ON tasks (chat_id, jy, jm, jd)"
-        )
-        await conn.execute(
-            """CREATE TABLE IF NOT EXISTS licenses (
-                id BIGSERIAL PRIMARY KEY,
-                license_key TEXT UNIQUE NOT NULL,
-                days INT NOT NULL,
-                note TEXT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                used_by BIGINT,
-                used_at TIMESTAMPTZ,
-                expires_at TIMESTAMPTZ,
-                revoked BOOLEAN NOT NULL DEFAULT FALSE
-            )"""
-        )
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS licenses_user_idx ON licenses (used_by)"
-        )
-
-
-async def close_db(app: Application) -> None:
-    if pool is not None:
-        await pool.close()
-
-
-# ---------- وظایف ----------
-async def get_tasks(chat_id: int, jy: int, jm: int, jd: int) -> list[str]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT text FROM tasks WHERE chat_id=%s AND jy=%s AND jm=%s AND jd=%s ORDER BY id",
-            (chat_id, jy, jm, jd),
-        )
-        rows = await cur.fetchall()
-    return [r[0] for r in rows]
-
-
-async def add_task(chat_id: int, jy: int, jm: int, jd: int, text: str) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO tasks (chat_id, jy, jm, jd, text) VALUES (%s, %s, %s, %s, %s)",
-            (chat_id, jy, jm, jd, text),
-        )
-
-
-# ---------- کلیدهای اشتراک ----------
-def generate_key() -> str:
-    parts = ["".join(secrets.choice(KEY_ALPHABET) for _ in range(5)) for _ in range(3)]
-    return "HYR-" + "-".join(parts)
-
-
-async def create_key(days: int, note: str | None) -> str:
-    for _ in range(5):
-        key = generate_key()
-        async with pool.connection() as conn:
-            cur = await conn.execute(
-                "INSERT INTO licenses (license_key, days, note) VALUES (%s, %s, %s) "
-                "ON CONFLICT (license_key) DO NOTHING RETURNING id",
-                (key, days, note),
-            )
-            if await cur.fetchone():
-                return key
-    raise RuntimeError("ساخت کلید ناموفق بود")
-
-
-async def get_expiry(chat_id: int):
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT MAX(expires_at) FROM licenses WHERE used_by=%s AND NOT revoked",
-            (chat_id,),
-        )
-        row = await cur.fetchone()
-    return row[0] if row else None
-
-
-async def has_access(chat_id: int) -> bool:
-    if ADMIN_ID and chat_id == ADMIN_ID:
-        return True
-    expiry = await get_expiry(chat_id)
-    return bool(expiry and expiry > datetime.now(timezone.utc))
-
-
-async def use_key(chat_id: int, key: str):
-    """کلید را برای کاربر فعال می‌کند. اگر اشتراک فعال داشته باشد، به انتهایش اضافه می‌شود."""
-    current = await get_expiry(chat_id)
-    now = datetime.now(timezone.utc)
-    start = max(now, current) if current else now
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "UPDATE licenses SET used_by=%s, used_at=now(), "
-            "expires_at=%s + days * INTERVAL '1 day' "
-            "WHERE license_key=%s AND used_by IS NULL AND NOT revoked "
-            "RETURNING expires_at",
-            (chat_id, start, key),
-        )
-        row = await cur.fetchone()
-    return row[0] if row else None
-
-
-async def list_keys(limit: int = 15):
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT id, license_key, days, note, used_by, expires_at, revoked "
-            "FROM licenses ORDER BY id DESC LIMIT %s",
-            (limit,),
-        )
-        return await cur.fetchall()
-
-
-async def revoke_key(license_id: int) -> bool:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "UPDATE licenses SET revoked = TRUE WHERE id=%s RETURNING id", (license_id,)
-        )
-        return bool(await cur.fetchone())
-
 
 # ======================================================================
 # کمکی‌ها
 # ======================================================================
-def date_text(dt: datetime) -> str:
-    local = dt.astimezone(IRAN_TZ)
-    jy, jm, jd = gregorian_to_jalali(local.year, local.month, local.day)
-    return f"{fa(jd)} {MONTHS[jm - 1]} {fa(jy)}"
-
-
 def is_admin(update: Update) -> bool:
     user = update.effective_user
     return bool(ADMIN_ID and user and user.id == ADMIN_ID)
-
-
-def too_many_fails(chat_id: int) -> bool:
-    now = time.time()
-    recent = [t for t in FAILS.get(chat_id, []) if now - t < FAIL_WINDOW]
-    FAILS[chat_id] = recent
-    return len(recent) >= MAX_FAILS
-
-
-def note_fail(chat_id: int) -> None:
-    FAILS.setdefault(chat_id, []).append(time.time())
 
 
 async def delete_quietly(message):
@@ -309,7 +143,7 @@ async def tasks_text(chat_id: int, jy: int, jm: int, jd: int) -> str:
     tasks = await get_tasks(chat_id, jy, jm, jd)
     if not tasks:
         return f"{title}\n\n📭 برای این روز وظیفه‌ای ثبت نشده."
-    lines = [f"{fa(i)}. {t}" for i, t in enumerate(tasks, 1)]
+    lines = [f"{fa(i)}. {'✅ ' if done else ''}{t}" for i, (t, done) in enumerate(tasks, 1)]
     return f"{title}\n\n" + "\n".join(lines)
 
 
@@ -598,7 +432,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # متن وظیفهٔ جدید
     text = text[:300]
     jy, jm, jd = context.user_data.get("sel") or today_jalali()
-    await add_task(chat_id, jy, jm, jd, text)
+    await create_task(chat_id, jy, jm, jd, text)
     context.user_data["awaiting"] = False
     await delete_quietly(message)
     msg_id = context.user_data.pop("prompt_msg", None)
@@ -608,28 +442,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ======================================================================
-# وب‌سرور مینی‌اپ و راه‌اندازی
+# راه‌اندازی
 # ======================================================================
-async def start_web(app: Application) -> None:
-    if not os.path.exists(INDEX_PATH):
-        print("هشدار: فایل index.html کنار bot.py پیدا نشد؛ صفحهٔ اپ باز نمی‌شود.")
-
-    async def index(request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(INDEX_PATH, headers={"Cache-Control": "no-cache"})
-
-    async def health(request: web.Request) -> web.Response:
-        return web.Response(text="ok")
-
-    web_app = web.Application()
-    web_app.add_routes([web.get("/", index), web.get("/health", health)])
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", PORT).start()
-    app.bot_data["web_runner"] = runner
-    print(f"[مینی‌اپ] وب‌سرور روی پورت {PORT} اجرا شد | index.html: {os.path.exists(INDEX_PATH)}", flush=True)
-    print(f"[مینی‌اپ] آدرس اپ: {WEBAPP_URL or 'تنظیم نشده'}", flush=True)
-
-
 async def set_menu_button(app: Application) -> None:
     """دکمهٔ «پلنر» کنار کادر نوشتن که مینی‌اپ را باز می‌کند."""
     if not WEBAPP_URL:
@@ -643,8 +457,8 @@ async def set_menu_button(app: Application) -> None:
 
 
 async def on_start(app: Application) -> None:
-    await start_web(app)
-    await init_db(app)
+    app.bot_data["web_runner"] = await start_web()
+    await init_db()
     await set_menu_button(app)
 
 
@@ -652,7 +466,7 @@ async def on_stop(app: Application) -> None:
     runner = app.bot_data.get("web_runner")
     if runner is not None:
         await runner.cleanup()
-    await close_db(app)
+    await close_db()
 
 
 def main():
