@@ -157,10 +157,30 @@ async def send_due_reminders(app: Application) -> int:
     return sent
 
 
+async def send_due_habit_reminders(app: Application) -> int:
+    """یادآور روزانهٔ عادت‌ها."""
+    from datetime import datetime
+    from backend import due_habit_reminders
+    from jalali import IRAN_TZ
+
+    sent = 0
+    for chat_id, name, icon, kind in await due_habit_reminders(datetime.now(IRAN_TZ)):
+        text = f"🔔 {icon} {name}\n\n" + (
+            "هنوز امروز ثبت نشده. اپ را باز کنید و انجامش را ثبت کنید." if kind == "build"
+            else "اگر امروز لغزش داشتید، در اپ ثبت کنید.")
+        try:
+            await app.bot.send_message(chat_id, text, reply_markup=launcher() if WEBAPP_URL else None)
+            sent += 1
+        except Exception as e:
+            print(f"ارسال یادآور عادت برای {chat_id} ناموفق بود:", e)
+    return sent
+
+
 async def reminder_loop(app: Application) -> None:
     while True:
         try:
             await send_due_reminders(app)
+            await send_due_habit_reminders(app)
         except asyncio.CancelledError:
             raise
         except Exception as e:
