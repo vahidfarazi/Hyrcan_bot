@@ -100,6 +100,8 @@ async def init_db() -> None:
             "ALTER TABLE habits ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE habits ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'build'",
             "ALTER TABLE habits ADD COLUMN IF NOT EXISTS goal INT",
+            "ALTER TABLE habits ADD COLUMN IF NOT EXISTS remind TEXT",
+            "ALTER TABLE habits ADD COLUMN IF NOT EXISTS remind_sent_on DATE",
         ):
             await conn.execute(ddl)
         await conn.execute(
@@ -628,7 +630,7 @@ MAX_HABITS, MAX_HABIT_NAME, MAX_ICON, MAX_HDESC, LOG_DAYS, MAX_GOAL = 30, 60, 8,
 async def get_habits(chat_id: int) -> list[tuple]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id, name, color, icon, description, kind, goal, created_at::date FROM habits "
+            "SELECT id, name, color, icon, description, kind, goal, created_at::date, remind FROM habits "
             "WHERE chat_id=%s ORDER BY id", (chat_id,))
         return await cur.fetchall()
 
@@ -646,18 +648,18 @@ async def count_habits(chat_id: int) -> int:
         return (await cur.fetchone())[0]
 
 
-async def create_habit(chat_id: int, name: str, color: str, icon: str, desc: str, kind: str, goal) -> int:
+async def create_habit(chat_id: int, name: str, color: str, icon: str, desc: str, kind: str, goal, remind) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO habits (chat_id, name, color, icon, description, kind, goal) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
-            (chat_id, name, color, icon, desc, kind, goal))
+            "INSERT INTO habits (chat_id, name, color, icon, description, kind, goal, remind) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (chat_id, name, color, icon, desc, kind, goal, remind))
         return (await cur.fetchone())[0]
 
 
 async def update_habit(chat_id: int, habit_id: int, changes: dict) -> bool:
     # نام ستون‌ها ثابت است و از ورودی کاربر ساخته نمی‌شود
-    cols = [c for c in ("name", "color", "icon", "description", "kind", "goal") if c in changes]
+    cols = [c for c in ("name", "color", "icon", "description", "kind", "goal", "remind") if c in changes]
     if not cols:
         return False
     sets = ", ".join(f"{c}=%s" for c in cols)
@@ -764,13 +766,41 @@ def today_iran() -> date:
     return datetime.now(IRAN_TZ).date()
 
 
+async def due_habit_reminders(now: datetime) -> list[tuple]:
+    """یادآورهای روزانهٔ رسیده را برمی‌گرداند و هر کدام را برای امروز «فرستاده‌شده» علامت می‌زند.
+    عادت‌های «ساختن» که امروز انجام شده‌اند، یادآور نمی‌گیرند."""
+    today, hhmm = now.date(), now.strftime("%H:%M")
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id, chat_id, name, icon, kind FROM habits WHERE remind IS NOT NULL "
+            "AND (remind_sent_on IS NULL OR remind_sent_on < %s) AND remind <= %s ORDER BY id",
+            (today, hhmm))
+        rows = await cur.fetchall()
+    out = []
+    for hid, chat_id, name, icon, kind in rows:
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE habits SET remind_sent_on=%s WHERE id=%s "
+                "AND (remind_sent_on IS NULL OR remind_sent_on < %s) RETURNING id",
+                (today, hid, today))
+            if not await cur.fetchone():
+                continue
+            cur = await conn.execute(
+                "SELECT 1 FROM habit_logs WHERE habit_id=%s AND log_date=%s", (hid, today))
+            done = bool(await cur.fetchone())
+        if kind == "build" and done:
+            continue
+        out.append((chat_id, name, icon, kind))
+    return out
+
+
 def habit_json(row, logs: list, today: date) -> dict:
-    hid, name, color, icon, desc, kind, goal, created = row
+    hid, name, color, icon, desc, kind, goal, created, remind = row
     logs_set = set(logs)
     done = habit_done_days(kind, created, logs_set, today)
     cur, best = streaks(done, today)
     return {"id": hid, "name": name, "color": color, "icon": icon, "description": desc or "",
-            "kind": kind, "goal": goal, "created": created.isoformat(),
+            "kind": kind, "goal": goal, "remind": remind, "created": created.isoformat(),
             "streak": cur, "best": best, "done_today": today in done,
             "done": sorted(d.isoformat() for d in done),
             "logs": sorted(d.isoformat() for d in logs_set)}
@@ -797,15 +827,16 @@ async def api_create_habit(request: web.Request) -> web.Response:
         return jerr(400, "bad_request")
     vals = (clean_habit_name(data.get("name")), clean_hcolor(data.get("color", "green")),
             clean_icon(data.get("icon", "⭐")), clean_hdesc(data.get("description")),
-            clean_kind(data.get("kind", "build")), clean_goal(data.get("goal")))
+            clean_kind(data.get("kind", "build")), clean_goal(data.get("goal")),
+            clean_remind(data.get("remind")))
     if any(v is BAD for v in vals):
         return jerr(400, "bad_request")
     if await count_habits(uid) >= MAX_HABITS:
         return jerr(400, "too_many")
-    name, color, icon, desc, kind, goal = vals
-    hid = await create_habit(uid, name, color, icon, desc, kind, goal)
+    name, color, icon, desc, kind, goal, remind = vals
+    hid = await create_habit(uid, name, color, icon, desc, kind, goal, remind)
     today = today_iran()
-    return web.json_response(habit_json((hid, name, color, icon, desc, kind, goal, today), [], today))
+    return web.json_response(habit_json((hid, name, color, icon, desc, kind, goal, today, remind), [], today))
 
 
 async def api_update_habit(request: web.Request) -> web.Response:
@@ -819,7 +850,8 @@ async def api_update_habit(request: web.Request) -> web.Response:
         return jerr(400, "bad_request")
     changes = {}
     for key, clean in (("name", clean_habit_name), ("color", clean_hcolor), ("icon", clean_icon),
-                       ("description", clean_hdesc), ("kind", clean_kind), ("goal", clean_goal)):
+                       ("description", clean_hdesc), ("kind", clean_kind), ("goal", clean_goal),
+                       ("remind", clean_remind)):
         if key in data:
             v = clean(data[key])
             if v is BAD:
