@@ -16,6 +16,7 @@
   --accent: #1F6F54;
   --accent-ink: #FFFFFF;
   --soft: #E1F0E8;
+  --danger: #B3261E;
   --font: "Vazirmatn", "IRANSansX", "Noto Sans Arabic", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -29,17 +30,18 @@
     --accent: #5CC98A;
     --accent-ink: #0B1A12;
     --soft: #1A2B22;
+    --danger: #F2837B;
   }
 }
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #F6F8F6; --surface: #FFFFFF; --ink: #14201B; --muted: #6F7B74;
-  --line: #E2E8E4; --accent: #1F6F54; --accent-ink: #FFFFFF; --soft: #E1F0E8;
+  --line: #E2E8E4; --accent: #1F6F54; --accent-ink: #FFFFFF; --soft: #E1F0E8; --danger: #B3261E;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0D1411; --surface: #141D19; --ink: #E9F0EB; --muted: #8A968F;
-  --line: #232E29; --accent: #5CC98A; --accent-ink: #0B1A12; --soft: #1A2B22;
+  --line: #232E29; --accent: #5CC98A; --accent-ink: #0B1A12; --soft: #1A2B22; --danger: #F2837B;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font); }
@@ -130,6 +132,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .toast { position: absolute; inset-inline: 20px; bottom: calc(160px + env(safe-area-inset-bottom)); background: var(--ink); color: var(--bg); padding: 12px 16px; border-radius: 12px; font-size: 14px; text-align: center; opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 12; }
 .toast.on { opacity: 1; transform: none; }
 
+/* ---------- ورود با کلید و پیام‌های تمام‌صفحه ---------- */
+.lock { padding-top: 12vh; }
+.lock .title { margin-bottom: 10px; }
+.lock-text { margin: 0 0 24px; color: var(--muted); line-height: 1.9; font-size: 15px; }
+.err { min-height: 22px; margin: 10px 2px 0; font-size: 14px; color: var(--danger); }
+.support { margin: 18px 2px 0; font-size: 14px; color: var(--muted); }
+.del { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); }
+.del:active { background: var(--soft); }
+.del svg { width: 18px; height: 18px; stroke: currentColor; }
+.primary:disabled { opacity: .55; cursor: default; }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -167,11 +180,31 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   <!-- اشتراک -->
   <section class="screen" id="s-account" aria-label="اشتراک">
     <div class="head"><h1 class="title">اشتراک</h1></div>
-    <p class="sub-status"><strong>فعال است</strong><span id="subLine"></span></p>
+    <p class="sub-status"><strong id="subTitle">فعال است</strong><span id="subLine"></span></p>
     <div class="field">
       <label for="keyInput">کلید جدید برای تمدید</label>
       <input class="input ltr" id="keyInput" placeholder="HYR-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false">
       <button class="primary" id="keyBtn">تمدید اشتراک</button>
+    </div>
+  </section>
+
+  <!-- ورود با کلید -->
+  <section class="screen" id="s-lock" aria-label="ورود">
+    <div class="lock">
+      <h1 class="title">ورود به پلنر</h1>
+      <p class="lock-text">برای استفاده از برنامه، کلید ورود خود را وارد کنید.</p>
+      <input class="input ltr" id="lockKey" placeholder="HYR-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false">
+      <p class="err" id="lockErr" role="alert"></p>
+      <button class="primary" id="lockBtn">فعال‌سازی</button>
+      <p class="support" id="lockSupport"></p>
+    </div>
+  </section>
+
+  <!-- بارگذاری و خطا -->
+  <section class="screen" id="s-fatal" aria-label="پیام">
+    <div class="lock">
+      <h1 class="title">پلنر هیرکان</h1>
+      <p class="lock-text" id="fatalText"></p>
     </div>
   </section>
 
@@ -218,6 +251,23 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 const $ = (s) => document.querySelector(s);
 const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+const TGAPP = window.Telegram && window.Telegram.WebApp;
+const LIVE = !!(TGAPP && TGAPP.initData);   // داخل تلگرام = داده‌های واقعی؛ بیرون از آن = نسخهٔ نمایشی
+
+/* ---------- API ---------- */
+async function api(method, path, body) {
+  const headers = { Authorization: "tma " + TGAPP.initData };
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const err = new Error((data && data.error) || "http_" + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
 
 /* ---------- تقویم شمسی با Intl ---------- */
 const pfmt = new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-latn", { timeZone: "UTC", year: "numeric", month: "numeric", day: "numeric" });
@@ -243,16 +293,68 @@ function monthDays(first) {
 }
 const label = (dt) => { const j = jp(dt); return fa(j.d) + " " + MONTHS[j.m - 1]; };
 
-/* ---------- وضعیت و داده نمونه ---------- */
+/* ---------- وضعیت ---------- */
 const today = todayDate();
 let view = firstOfMonth(today);
 let sel = today;
-const tasks = {};
-const seed = (offset, items) => { tasks[key(addDays(today, offset))] = items.map(([t, done]) => ({ t, done })); };
-seed(0, [["مرور گزارش هفته", true], ["تماس با دکتر", false], ["خرید نان و میوه", false]]);
-seed(1, [["جلسهٔ پروژه", false]]);
-seed(3, [["تمرین زبان", false], ["پرداخت قبض‌ها", false]]);
-seed(-2, [["ارسال فایل‌ها", true]]);
+let me = null;
+let loading = false;
+const loaded = new Set();
+const tasks = {};   // "سال-ماه-روز" ← [{id, t, done}]
+
+if (!LIVE) {  // فقط در نسخهٔ نمایشی
+  const seed = (offset, items) => { tasks[key(addDays(today, offset))] = items.map(([t, done], i) => ({ id: "demo" + offset + i, t, done })); };
+  seed(0, [["مرور گزارش هفته", true], ["تماس با دکتر", false], ["خرید نان و میوه", false]]);
+  seed(1, [["جلسهٔ پروژه", false]]);
+  seed(3, [["تمرین زبان", false], ["پرداخت قبض‌ها", false]]);
+  seed(-2, [["ارسال فایل‌ها", true]]);
+}
+
+/* ---------- پیام و خطا ---------- */
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("on");
+  clearTimeout(toast.id);
+  toast.id = setTimeout(() => t.classList.remove("on"), 2200);
+}
+function handleError(e) {
+  if (e.status === 401) showFatal("نشست شما معتبر نیست. اپ را دوباره از داخل ربات باز کنید.");
+  else if (e.status === 403) { if (me) me.access = false; showLock(); }
+  else if (e.status === 429) toast("تلاش‌های ناموفق زیاد بود. کمی بعد دوباره امتحان کنید.");
+  else toast("ارتباط با سرور برقرار نشد. دوباره امتحان کنید.");
+}
+function confirmBox(msg) {
+  return new Promise((resolve) => {
+    try { if (LIVE && TGAPP.showConfirm) { TGAPP.showConfirm(msg, (ok) => resolve(!!ok)); return; } } catch (e) {}
+    resolve(window.confirm(msg));
+  });
+}
+
+/* ---------- صفحه‌ها ---------- */
+function show(id) { document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("on", s.id === id)); }
+function chrome(on) { $(".tabs").style.display = on ? "" : "none"; $("#fab").style.display = on ? "" : "none"; }
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === name));
+  show("s-" + name);
+  $("#fab").style.display = name === "planner" ? "grid" : "none";
+}
+function showFatal(msg) { chrome(false); $("#fatalText").textContent = msg; show("s-fatal"); }
+function showLock() {
+  chrome(false);
+  const sp = $("#lockSupport");
+  sp.textContent = "";
+  if (me && me.support) {
+    sp.append("برای خرید اشتراک: ");
+    const id = document.createElement("bdi");   // یوزرنیم لاتین درست و چپ‌به‌راست دیده شود
+    id.dir = "ltr";
+    id.textContent = me.support;
+    sp.append(id);
+  }
+  $("#lockErr").textContent = "";
+  $("#lockKey").value = "";
+  show("s-lock");
+}
 
 /* ---------- نمایش تقویم ---------- */
 function renderCalendar() {
@@ -274,26 +376,76 @@ function renderCalendar() {
 
 /* ---------- نمایش کارها ---------- */
 const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
 function renderTasks() {
   const list = tasks[key(sel)] || [];
   $("#dayTitle").textContent = (key(sel) === key(today) ? "امروز، " : "") + label(sel);
   const done = list.filter((x) => x.done).length;
-  $("#progressText").textContent = list.length ? fa(done) + " از " + fa(list.length) + " کار انجام شد" : "کاری ثبت نشده";
+  const waiting = LIVE && loading && !list.length;
+  $("#progressText").textContent = waiting ? "در حال بارگذاری…" : list.length ? fa(done) + " از " + fa(list.length) + " کار انجام شد" : "کاری ثبت نشده";
   $("#barFill").style.width = list.length ? (done / list.length) * 100 + "%" : "0";
-  $("#empty").hidden = list.length > 0;
+  $("#empty").hidden = list.length > 0 || waiting;
   const ul = $("#tasks");
   ul.innerHTML = "";
   list.forEach((x, i) => {
     const li = document.createElement("li");
     li.className = "task" + (x.done ? " done" : "");
-    li.innerHTML = '<button class="check" aria-label="تغییر وضعیت">' + CHECK + '</button><span class="task-text"></span>';
+    li.innerHTML = '<button class="check" aria-label="تغییر وضعیت">' + CHECK + '</button><span class="task-text"></span><button class="del" aria-label="حذف">' + TRASH + "</button>";
     li.querySelector(".task-text").textContent = x.t;
-    li.querySelector(".check").onclick = () => { x.done = !x.done; renderTasks(); };
+    li.querySelector(".check").onclick = () => toggleTask(x);
+    li.querySelector(".del").onclick = () => removeTask(list, i);
     ul.appendChild(li);
   });
 }
+async function toggleTask(x) {
+  const prev = x.done;
+  x.done = !prev;
+  renderTasks();
+  if (!LIVE) return;
+  try { await api("PATCH", "/api/tasks/" + x.id, { done: x.done }); }
+  catch (e) { x.done = prev; renderTasks(); handleError(e); }
+}
+async function removeTask(list, i) {
+  const x = list[i];
+  if (!(await confirmBox("این کار حذف شود؟"))) return;
+  if (LIVE) {
+    try { await api("DELETE", "/api/tasks/" + x.id); } catch (e) { handleError(e); return; }
+  }
+  const idx = list.indexOf(x);
+  if (idx >= 0) list.splice(idx, 1);
+  renderCalendar();
+  renderTasks();
+}
 
-/* ---------- عادت‌ها (هفت روز اخیر؛ قدیمی‌ترین سمت راست، امروز سمت چپ) ---------- */
+/* ---------- بارگذاری ماه از سرور ---------- */
+async function loadMonth(first) {
+  if (!LIVE) return;
+  const j = jp(first);
+  const id = j.y + "-" + j.m;
+  if (loaded.has(id)) return;
+  loading = true;
+  renderTasks();
+  try {
+    const data = await api("GET", "/api/tasks?y=" + j.y + "&m=" + j.m);
+    for (const dt of monthDays(first)) delete tasks[key(dt)];
+    for (const [d, list] of Object.entries(data.days)) {
+      tasks[j.y + "-" + j.m + "-" + d] = list.map((x) => ({ id: x.id, t: x.t, done: x.done }));
+    }
+    loaded.add(id);
+  } catch (e) { handleError(e); }
+  loading = false;
+  renderCalendar();
+  renderTasks();
+}
+function go(first) {
+  view = first;
+  sel = key(first) === key(firstOfMonth(today)) ? today : first;
+  renderCalendar();
+  renderTasks();
+  loadMonth(first);
+}
+
+/* ---------- عادت‌ها (فعلاً نمونه) ---------- */
 const WD = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
 const habits = [
   { n: "نوشیدن آب", d: [1, 0, 1, 1, 1, 1, 1] },
@@ -302,6 +454,10 @@ const habits = [
 ];
 function renderHabits() {
   const wrap = $("#habits");
+  if (LIVE) {
+    wrap.innerHTML = '<div class="empty"><strong>به‌زودی</strong>بخش عادت‌ها در نسخهٔ بعد اضافه می‌شود.</div>';
+    return;
+  }
   wrap.innerHTML = "";
   habits.forEach((h) => {
     let streak = 0;
@@ -327,17 +483,60 @@ function renderHabits() {
 }
 
 /* ---------- اشتراک ---------- */
-const end = addDays(today, 29);
-$("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
-
-/* ---------- برگه و دکمه‌ها ---------- */
-function toast(msg) {
-  const t = $("#toast");
-  t.textContent = msg;
-  t.classList.add("on");
-  clearTimeout(toast.id);
-  toast.id = setTimeout(() => t.classList.remove("on"), 1800);
+function renderAccount() {
+  if (!LIVE) {
+    const end = addDays(today, 29);
+    $("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
+    return;
+  }
+  if (me && me.admin) {
+    $("#subTitle").textContent = "ادمین";
+    $("#subLine").textContent = "دسترسی نامحدود";
+  } else if (me) {
+    $("#subTitle").textContent = "فعال است";
+    $("#subLine").textContent = "تا " + me.expires + " (" + fa(me.days_left) + " روز مانده)";
+  }
 }
+$("#keyInput").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
+$("#keyBtn").onclick = async () => {
+  if (!LIVE) return toast("این فقط پیش‌نمایش است و کلید ثبت نمی‌شود");
+  const k = $("#keyInput").value.trim().toUpperCase();
+  if (!k) return;
+  $("#keyBtn").disabled = true;
+  try {
+    await api("POST", "/api/activate", { key: k });
+    me = await api("GET", "/api/me");
+    $("#keyInput").value = "";
+    renderAccount();
+    toast("اشتراک تمدید شد");
+  } catch (e) {
+    if (e.status === 400) toast("کلید نامعتبر است یا قبلاً استفاده شده.");
+    else handleError(e);
+  } finally { $("#keyBtn").disabled = false; }
+};
+
+/* ---------- ورود با کلید ---------- */
+$("#lockKey").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
+async function activateFromLock() {
+  const k = $("#lockKey").value.trim().toUpperCase();
+  if (!k) return;
+  $("#lockBtn").disabled = true;
+  $("#lockErr").textContent = "";
+  try {
+    await api("POST", "/api/activate", { key: k });
+    me = await api("GET", "/api/me");
+    startApp();
+  } catch (e) {
+    if (e.status === 400) $("#lockErr").textContent = "کلید نامعتبر است یا قبلاً استفاده شده.";
+    else if (e.status === 429) $("#lockErr").textContent = "تلاش‌های ناموفق زیاد بود. چند دقیقهٔ دیگر دوباره امتحان کنید.";
+    else if (e.status === 401) showFatal("نشست شما معتبر نیست. اپ را دوباره از داخل ربات باز کنید.");
+    else $("#lockErr").textContent = "ارتباط با سرور برقرار نشد.";
+  } finally { $("#lockBtn").disabled = false; }
+}
+$("#lockBtn").onclick = activateFromLock;
+$("#lockKey").addEventListener("keydown", (e) => { if (e.key === "Enter") activateFromLock(); });
+
+/* ---------- برگهٔ افزودن ---------- */
 function openSheet() {
   $("#sheetTitle").textContent = "کار جدید برای " + label(sel);
   $("#scrim").classList.add("on");
@@ -349,36 +548,59 @@ function closeSheet() {
   $("#sheet").classList.remove("on");
   $("#taskInput").blur();
 }
-function addTask() {
+async function addTask() {
   const v = $("#taskInput").value.trim();
   if (!v) return;
+  const j = jp(sel);
   const k = key(sel);
-  (tasks[k] = tasks[k] || []).push({ t: v, done: false });
-  $("#taskInput").value = "";
-  closeSheet();
-  renderCalendar();
-  renderTasks();
+  $("#addBtn").disabled = true;
+  try {
+    let item;
+    if (LIVE) {
+      const r = await api("POST", "/api/tasks", { y: j.y, m: j.m, d: j.d, text: v });
+      item = { id: r.id, t: r.t, done: false };
+    } else {
+      item = { id: "demo" + Date.now(), t: v, done: false };
+    }
+    (tasks[k] = tasks[k] || []).push(item);
+    $("#taskInput").value = "";
+    closeSheet();
+    renderCalendar();
+    renderTasks();
+  } catch (e) { handleError(e); }
+  finally { $("#addBtn").disabled = false; }
 }
 $("#fab").onclick = openSheet;
 $("#scrim").onclick = closeSheet;
 $("#addBtn").onclick = addTask;
 $("#taskInput").addEventListener("keydown", (e) => { if (e.key === "Enter") addTask(); });
-$("#prevM").onclick = () => { view = firstOfMonth(addDays(view, -1)); renderCalendar(); };
-$("#nextM").onclick = () => { view = firstOfMonth(addDays(view, 32)); renderCalendar(); };
-$("#goToday").onclick = () => { view = firstOfMonth(today); sel = today; renderCalendar(); renderTasks(); };
-$("#keyBtn").onclick = () => toast("این فقط پیش‌نمایش است و کلید ثبت نمی‌شود");
+$("#prevM").onclick = () => go(firstOfMonth(addDays(view, -1)));
+$("#nextM").onclick = () => go(firstOfMonth(addDays(view, 32)));
+$("#goToday").onclick = () => go(firstOfMonth(today));
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
 
-document.querySelectorAll(".tab").forEach((b) => {
-  b.onclick = () => {
-    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === b));
-    document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("on", s.id === "s-" + b.dataset.tab));
-    $("#fab").style.display = b.dataset.tab === "planner" ? "grid" : "none";
-  };
-});
-
-renderCalendar();
-renderTasks();
-renderHabits();
+/* ---------- شروع ---------- */
+function startApp() {
+  chrome(true);
+  showTab("planner");
+  renderAccount();
+  renderHabits();
+  renderCalendar();
+  renderTasks();
+  loadMonth(view);
+}
+async function boot() {
+  if (!LIVE) { startApp(); return; }
+  showFatal("در حال بارگذاری…");
+  try {
+    me = await api("GET", "/api/me");
+  } catch (e) {
+    showFatal(e.status === 401 ? "نشست شما معتبر نیست. اپ را دوباره از داخل ربات باز کنید." : "ارتباط با سرور برقرار نشد. اپ را دوباره باز کنید.");
+    return;
+  }
+  if (me.access) startApp(); else showLock();
+}
+boot();
 </script>
 </body>
-        </html>
+</html>
