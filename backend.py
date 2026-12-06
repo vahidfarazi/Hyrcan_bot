@@ -6,13 +6,13 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, time as dtime, timezone
 from urllib.parse import parse_qsl
 
 from aiohttp import web
 from psycopg_pool import AsyncConnectionPool
 
-from jalali import IRAN_TZ, MONTHS, fa, gregorian_to_jalali, month_length
+from jalali import IRAN_TZ, MONTHS, fa, gregorian_to_jalali, jalali_to_date, month_length
 
 # ======================================================================
 # تنظیمات
@@ -32,7 +32,11 @@ KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # بدون حروف و عدد
 KEY_RE = re.compile(r"HYR-([A-HJ-NP-Z2-9]{5}-){2}[A-HJ-NP-Z2-9]{5}")
 MAX_FAILS, FAIL_WINDOW = 5, 600  # ۵ تلاش اشتباه در ۱۰ دقیقه
 FAILS: dict[int, list[float]] = {}
-MAX_TASK_LEN = 300
+TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+MAX_TITLE, MAX_DESC = 200, 1000
+MAX_TAGS, MAX_TAG_LEN = 8, 24
+MAX_SUBS, MAX_SUB_LEN = 30, 120
+BAD = object()  # نشانهٔ «مقدار نامعتبر»
 
 
 # ======================================================================
@@ -58,11 +62,20 @@ async def init_db() -> None:
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )"""
         )
-        # برای جدول‌های قدیمی که ستون done نداشتند
-        await conn.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE")
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS tasks_day_idx ON tasks (chat_id, jy, jm, jd)"
-        )
+        # ستون‌های جدید (برای جدول‌های قدیمی هم امن است و هیچ داده‌ای را پاک نمی‌کند)
+        for ddl in (
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS priority SMALLINT NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}'",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subtasks JSONB NOT NULL DEFAULT '[]'::jsonb",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS remind_at TIMESTAMPTZ",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminded BOOLEAN NOT NULL DEFAULT FALSE",
+            "CREATE INDEX IF NOT EXISTS tasks_day_idx ON tasks (chat_id, jy, jm, jd)",
+            "CREATE INDEX IF NOT EXISTS tasks_tags_idx ON tasks USING GIN (tags)",
+            "CREATE INDEX IF NOT EXISTS tasks_remind_idx ON tasks (remind_at) WHERE remind_at IS NOT NULL AND NOT reminded",
+        ):
+            await conn.execute(ddl)
         await conn.execute(
             """CREATE TABLE IF NOT EXISTS licenses (
                 id BIGSERIAL PRIMARY KEY,
@@ -87,42 +100,76 @@ async def close_db() -> None:
 
 
 # ---------- وظایف ----------
+TASK_COLS = "id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at, reminded, done"
+# ستون‌هایی که اجازهٔ تغییر دارند، همراه با نوع داده در SQL (نام ستون‌ها ثابت است و از ورودی کاربر نمی‌آید)
+UPDATABLE = {
+    "text": "%s", "description": "%s", "priority": "%s", "done": "%s",
+    "tags": "%s::text[]", "subtasks": "%s::jsonb",
+    "jy": "%s", "jm": "%s", "jd": "%s", "remind_at": "%s", "reminded": "%s",
+}
+
+
 async def get_month_tasks(chat_id: int, jy: int, jm: int) -> list[tuple]:
-    """فهرست (id, روز، متن، انجام‌شده) برای یک ماه شمسی."""
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id, jd, text, done FROM tasks WHERE chat_id=%s AND jy=%s AND jm=%s ORDER BY jd, id",
+            f"SELECT {TASK_COLS} FROM tasks WHERE chat_id=%s AND jy=%s AND jm=%s ORDER BY jd, id",
             (chat_id, jy, jm),
         )
         return await cur.fetchall()
 
 
-async def create_task(chat_id: int, jy: int, jm: int, jd: int, text: str) -> int:
+async def get_tag_tasks(chat_id: int, tag: str) -> list[tuple]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO tasks (chat_id, jy, jm, jd, text) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (chat_id, jy, jm, jd, text),
+            f"SELECT {TASK_COLS} FROM tasks WHERE chat_id=%s AND %s = ANY(tags) "
+            "ORDER BY jy, jm, jd, id LIMIT 500",
+            (chat_id, tag),
+        )
+        return await cur.fetchall()
+
+
+async def get_tags(chat_id: int) -> list[tuple]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT tag, COUNT(*) FROM tasks, unnest(tags) AS tag WHERE chat_id=%s "
+            "GROUP BY tag ORDER BY COUNT(*) DESC, tag",
+            (chat_id,),
+        )
+        return await cur.fetchall()
+
+
+async def get_task(chat_id: int, task_id: int):
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            f"SELECT {TASK_COLS} FROM tasks WHERE id=%s AND chat_id=%s", (task_id, chat_id)
+        )
+        return await cur.fetchone()
+
+
+async def create_task(chat_id: int, jy: int, jm: int, jd: int, title: str, description: str = "",
+                      priority: int = 0, tags: list | None = None, subtasks: list | None = None,
+                      remind_at=None) -> int:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "INSERT INTO tasks (chat_id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::text[], %s::jsonb, %s) RETURNING id",
+            (chat_id, jy, jm, jd, title, description, priority, tags or [], json.dumps(subtasks or []), remind_at),
         )
         row = await cur.fetchone()
     return row[0]
 
 
-async def update_task(chat_id: int, task_id: int, text: str | None = None, done: bool | None = None) -> bool:
-    """متن و/یا وضعیت انجام‌شدن یک وظیفه را عوض می‌کند. فقط وظیفهٔ خود کاربر قابل تغییر است."""
-    sets, params = [], []
-    if text is not None:
-        sets.append("text=%s")
-        params.append(text)
-    if done is not None:
-        sets.append("done=%s")
-        params.append(done)
-    if not sets:
+async def update_task(chat_id: int, task_id: int, changes: dict) -> bool:
+    """ستون‌های داده‌شده را عوض می‌کند. فقط وظیفهٔ خود کاربر قابل تغییر است."""
+    cols = [c for c in changes if c in UPDATABLE]
+    if not cols:
         return False
+    sets = ", ".join(f"{c}={UPDATABLE[c]}" for c in cols)
+    params = [json.dumps(changes[c]) if c == "subtasks" else changes[c] for c in cols]
     params += [task_id, chat_id]
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "UPDATE tasks SET " + ", ".join(sets) + " WHERE id=%s AND chat_id=%s RETURNING id",
-            tuple(params),
+            f"UPDATE tasks SET {sets} WHERE id=%s AND chat_id=%s RETURNING id", tuple(params)
         )
         return bool(await cur.fetchone())
 
@@ -134,6 +181,19 @@ async def delete_task(chat_id: int, task_id: int) -> bool:
             (task_id, chat_id),
         )
         return bool(await cur.fetchone())
+
+
+async def claim_due_reminders(limit: int = 50) -> list[tuple]:
+    """یادآورهای رسیده را برمی‌دارد و «ارسال‌شده» علامت می‌زند (امن در برابر دو نمونهٔ هم‌زمان)."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "UPDATE tasks SET reminded = TRUE WHERE id IN ("
+            "SELECT id FROM tasks WHERE remind_at IS NOT NULL AND NOT reminded AND NOT done "
+            "AND remind_at <= now() ORDER BY remind_at LIMIT %s FOR UPDATE SKIP LOCKED) "
+            "RETURNING id, chat_id, text, description, priority, remind_at",
+            (limit,),
+        )
+        return await cur.fetchall()
 
 
 # ---------- کلیدهای اشتراک ----------
@@ -264,6 +324,69 @@ def valid_day(y, m, d) -> bool:
     return d <= month_length(y, m)
 
 
+# ---------- پاک‌سازی و اعتبارسنجی ورودی ----------
+def clean_title(v):
+    if not isinstance(v, str) or not v.strip():
+        return BAD
+    return v.strip()[:MAX_TITLE]
+
+
+def clean_desc(v):
+    return v.strip()[:MAX_DESC] if isinstance(v, str) else BAD
+
+
+def clean_prio(v):
+    return v if as_int(v) is not None and 0 <= v <= 5 else BAD
+
+
+def clean_tags(v):
+    if not isinstance(v, list):
+        return BAD
+    out = []
+    for item in v:
+        if not isinstance(item, str):
+            return BAD
+        tag = re.sub(r"\s+", " ", item.strip().lstrip("#").strip()).lower()[:MAX_TAG_LEN]
+        if tag and tag not in out:
+            out.append(tag)
+    return out[:MAX_TAGS]
+
+
+def clean_subs(v):
+    if not isinstance(v, list) or len(v) > MAX_SUBS:
+        return BAD
+    out = []
+    for item in v:
+        if not isinstance(item, dict) or not isinstance(item.get("t"), str) or not isinstance(item.get("done", False), bool):
+            return BAD
+        text = item["t"].strip()[:MAX_SUB_LEN]
+        if text:
+            out.append({"t": text, "done": item.get("done", False)})
+    return out
+
+
+def clean_remind(v):
+    """«HH:MM» یا None (حذف یادآور)."""
+    if v is None:
+        return None
+    return v if isinstance(v, str) and TIME_RE.fullmatch(v) else BAD
+
+
+def remind_at_for(y: int, m: int, d: int, hhmm: str) -> datetime:
+    hh, mm = int(hhmm[:2]), int(hhmm[3:])
+    return datetime.combine(jalali_to_date(y, m, d), dtime(hh, mm), tzinfo=IRAN_TZ)
+
+
+def task_json(row) -> dict:
+    tid, jy, jm, jd, title, desc, prio, tags, subs, remind_at, reminded, done = row
+    return {
+        "id": tid, "y": jy, "m": jm, "d": jd, "t": title, "desc": desc or "", "prio": prio or 0,
+        "tags": list(tags or []), "subs": list(subs or []),
+        "remind": remind_at.astimezone(IRAN_TZ).strftime("%H:%M") if remind_at else None,
+        "sent": bool(remind_at and reminded), "done": bool(done),
+    }
+
+
 async def read_json(request: web.Request):
     try:
         data = await request.json()
@@ -330,6 +453,13 @@ async def api_list_tasks(request: web.Request) -> web.Response:
     uid = request["user_id"]
     if not await has_access(uid):
         return jerr(403, "no_access")
+    tag = request.query.get("tag")
+    if tag is not None:  # فیلتر بر اساس برچسب، در همهٔ روزها
+        tag = clean_tags([tag])
+        if tag is BAD or not tag:
+            return jerr(400, "bad_request")
+        rows = await get_tag_tasks(uid, tag[0])
+        return web.json_response({"tasks": [task_json(r) for r in rows]})
     try:
         y, m = int(request.query.get("y", "")), int(request.query.get("m", ""))
     except ValueError:
@@ -337,9 +467,46 @@ async def api_list_tasks(request: web.Request) -> web.Response:
     if not (1300 <= y <= 1600 and 1 <= m <= 12):
         return jerr(400, "bad_request")
     days: dict[str, list] = {}
-    for task_id, jd, text, done in await get_month_tasks(uid, y, m):
-        days.setdefault(str(jd), []).append({"id": task_id, "t": text, "done": bool(done)})
+    for row in await get_month_tasks(uid, y, m):
+        days.setdefault(str(row[3]), []).append(task_json(row))
     return web.json_response({"days": days})
+
+
+async def api_list_tags(request: web.Request) -> web.Response:
+    uid = request["user_id"]
+    if not await has_access(uid):
+        return jerr(403, "no_access")
+    return web.json_response({"tags": [{"tag": t, "n": n} for t, n in await get_tags(uid)]})
+
+
+def parse_fields(data: dict, partial: bool):
+    """فیلدهای وظیفه را اعتبارسنجی می‌کند. خروجی: (fields, کد خطا)."""
+    f = {}
+    rules = (("title", clean_title), ("desc", clean_desc), ("prio", clean_prio),
+             ("tags", clean_tags), ("subs", clean_subs))
+    for name, fn in rules:
+        if name in data:
+            v = fn(data[name])
+            if v is BAD:
+                return None, "bad_request"
+            f[name] = v
+    if "done" in data:
+        if not isinstance(data["done"], bool):
+            return None, "bad_request"
+        f["done"] = data["done"]
+    if "remind" in data:
+        v = clean_remind(data["remind"])
+        if v is BAD:
+            return None, "bad_request"
+        f["remind"] = v
+    if any(k in data for k in ("y", "m", "d")):
+        y, m, d = as_int(data.get("y")), as_int(data.get("m")), as_int(data.get("d"))
+        if not valid_day(y, m, d):
+            return None, "bad_request"
+        f["date"] = (y, m, d)
+    if not partial and "title" not in f:
+        return None, "bad_request"
+    return f, None
 
 
 async def api_create_task(request: web.Request) -> web.Response:
@@ -349,12 +516,20 @@ async def api_create_task(request: web.Request) -> web.Response:
     data = await read_json(request)
     if data is None:
         return jerr(400, "bad_request")
-    y, m, d = as_int(data.get("y")), as_int(data.get("m")), as_int(data.get("d"))
-    text = str(data.get("text", "")).strip()[:MAX_TASK_LEN]
-    if not valid_day(y, m, d) or not text:
+    f, err = parse_fields(data, partial=False)
+    if err or "date" not in f:
         return jerr(400, "bad_request")
-    task_id = await create_task(uid, y, m, d, text)
-    return web.json_response({"id": task_id, "t": text, "done": False})
+    y, m, d = f["date"]
+    remind_at = None
+    if f.get("remind"):
+        remind_at = remind_at_for(y, m, d, f["remind"])
+        if remind_at <= datetime.now(timezone.utc):
+            return jerr(400, "reminder_past")
+    task_id = await create_task(
+        uid, y, m, d, f["title"], f.get("desc", ""), f.get("prio", 0),
+        f.get("tags", []), f.get("subs", []), remind_at,
+    )
+    return web.json_response(task_json(await get_task(uid, task_id)))
 
 
 async def api_update_task(request: web.Request) -> web.Response:
@@ -363,18 +538,46 @@ async def api_update_task(request: web.Request) -> web.Response:
         return jerr(403, "no_access")
     if not request.match_info["id"].isdigit():
         return jerr(400, "bad_request")
-    data = await read_json(request) or {}
-    done, text = data.get("done"), data.get("text")
-    if done is not None and not isinstance(done, bool):
+    task_id = int(request.match_info["id"])
+    data = await read_json(request)
+    if data is None:
         return jerr(400, "bad_request")
-    if text is not None:
-        if not isinstance(text, str) or not text.strip():
-            return jerr(400, "bad_request")
-        text = text.strip()[:MAX_TASK_LEN]
-    if done is None and text is None:
+    f, err = parse_fields(data, partial=True)
+    if err or not f:
         return jerr(400, "bad_request")
-    ok = await update_task(uid, int(request.match_info["id"]), text=text, done=done)
-    return web.json_response({"ok": True, "t": text}) if ok else jerr(404, "not_found")
+    current = await get_task(uid, task_id)
+    if current is None:
+        return jerr(404, "not_found")
+    cur = task_json(current)
+
+    changes = {}
+    for name, col in (("title", "text"), ("desc", "description"), ("prio", "priority"),
+                      ("tags", "tags"), ("subs", "subtasks"), ("done", "done")):
+        if name in f:
+            changes[col] = f[name]
+    moved = "date" in f
+    y, m, d = f["date"] if moved else (cur["y"], cur["m"], cur["d"])
+    if moved:
+        changes.update(jy=y, jm=m, jd=d)
+
+    # یادآور: اگر خودش تغییر کرده یا کار به روز دیگری رفته، زمان دقیق دوباره حساب می‌شود
+    if "remind" in f or moved:
+        hhmm = f["remind"] if "remind" in f else cur["remind"]
+        if not hhmm:
+            if "remind" in f:
+                changes.update(remind_at=None, reminded=False)
+        else:
+            remind_at = remind_at_for(y, m, d, hhmm)
+            if remind_at <= datetime.now(timezone.utc):
+                if "remind" in f:
+                    return jerr(400, "reminder_past")
+                changes.update(remind_at=None, reminded=False)  # روز جدید گذشته است؛ یادآور برداشته می‌شود
+            else:
+                changes.update(remind_at=remind_at, reminded=False)
+
+    if not await update_task(uid, task_id, changes):
+        return jerr(404, "not_found")
+    return web.json_response(task_json(await get_task(uid, task_id)))
 
 
 async def api_delete_task(request: web.Request) -> web.Response:
@@ -403,6 +606,7 @@ def create_web_app() -> web.Application:
         web.get("/api/me", api_me),
         web.post("/api/activate", api_activate),
         web.get("/api/tasks", api_list_tasks),
+        web.get("/api/tags", api_list_tags),
         web.post("/api/tasks", api_create_task),
         web.patch("/api/tasks/{id}", api_update_task),
         web.delete("/api/tasks/{id}", api_delete_task),
