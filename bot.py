@@ -3,6 +3,7 @@
 همهٔ کارها داخل مینی‌اپ انجام می‌شود. اطلاعات کاربران روی سرور و با شناسهٔ تلگرامشان
 ذخیره می‌شود، پس پاک کردن چت یا خروج از ربات هیچ وظیفه‌ای را حذف نمی‌کند.
 """
+import asyncio
 import html
 
 from telegram import InlineKeyboardButton as Btn
@@ -13,6 +14,7 @@ from backend import (
     ADMIN_ID,
     TOKEN,
     WEBAPP_URL,
+    claim_due_reminders,
     close_db,
     create_key,
     date_text,
@@ -24,6 +26,8 @@ from backend import (
 from jalali import fa
 
 OPEN_TEXT = "📱 باز کردن اپ"
+PRIO_EMOJI = {1: "🔴", 2: "🟠", 3: "🟡", 4: "🟢", 5: "🔵"}
+STALE_REMINDER = 6 * 3600  # یادآوری که بیشتر از ۶ ساعت از وقتش گذشته دیگر فرستاده نمی‌شود
 
 
 def launcher():
@@ -125,6 +129,45 @@ async def revoke_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🚫 کلید باطل شد." if ok else "کلیدی با این شماره پیدا نشد.")
 
 
+# ---------- یادآورها ----------
+def reminder_text(title: str, description: str, priority: int) -> str:
+    head = f"{PRIO_EMOJI.get(priority, '')} {title}".strip()
+    text = f"⏰ یادآوری\n\n{head}"
+    if description:
+        text += f"\n\n{description[:300]}"
+    return text
+
+
+async def send_due_reminders(app: Application) -> int:
+    """یادآورهای رسیده را می‌فرستد. تعداد ارسال‌شده‌ها را برمی‌گرداند."""
+    from datetime import datetime, timezone
+
+    sent = 0
+    for _id, chat_id, title, description, priority, remind_at in await claim_due_reminders():
+        if (datetime.now(timezone.utc) - remind_at).total_seconds() > STALE_REMINDER:
+            continue  # سرور مدتی خاموش بوده؛ یادآور کهنه فرستاده نمی‌شود
+        try:
+            await app.bot.send_message(
+                chat_id, reminder_text(title, description, priority),
+                reply_markup=launcher() if WEBAPP_URL else None,
+            )
+            sent += 1
+        except Exception as e:  # کاربر ربات را بلاک کرده یا مشکل شبکه
+            print(f"ارسال یادآور برای {chat_id} ناموفق بود:", e)
+    return sent
+
+
+async def reminder_loop(app: Application) -> None:
+    while True:
+        try:
+            await send_due_reminders(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print("خطا در حلقهٔ یادآور:", e)
+        await asyncio.sleep(20)
+
+
 # ---------- راه‌اندازی ----------
 async def set_menu_button(app: Application) -> None:
     """دکمهٔ «پلنر» کنار کادر نوشتن که همیشه در دسترس است و مینی‌اپ را باز می‌کند."""
@@ -142,9 +185,13 @@ async def on_start(app: Application) -> None:
     app.bot_data["web_runner"] = await start_web()
     await init_db()
     await set_menu_button(app)
+    app.bot_data["reminder_task"] = asyncio.create_task(reminder_loop(app))
 
 
 async def on_stop(app: Application) -> None:
+    task = app.bot_data.get("reminder_task")
+    if task is not None:
+        task.cancel()
     runner = app.bot_data.get("web_runner")
     if runner is not None:
         await runner.cleanup()
