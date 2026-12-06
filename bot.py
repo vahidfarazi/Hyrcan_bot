@@ -5,9 +5,18 @@ import secrets
 import time
 from datetime import datetime, timezone
 
+from aiohttp import web
 from psycopg_pool import AsyncConnectionPool
 from telegram import InlineKeyboardButton as Btn
-from telegram import InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
+from telegram import (
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    MenuButtonWebApp,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    Update,
+    WebAppInfo,
+)
 from telegram.error import BadRequest
 from telegram.ext import (
     Application,
@@ -33,6 +42,12 @@ TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or 0)  # شناسهٔ عددی تلگرام صاحب ربات
 SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT", "")  # مثلاً @my_support (اختیاری)
+_railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+WEBAPP_URL = (
+    os.environ.get("WEBAPP_URL") or (f"https://{_railway_domain}" if _railway_domain else "")
+).rstrip("/")  # اگر خالی باشد از دامنهٔ خودکار Railway استفاده می‌شود
+PORT = int(os.environ.get("PORT", "8080"))
+INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 BLANK = "\u2800"  # خانهٔ خالی در تقویم
 BTN_PLANNER = "📋 پلنر"
@@ -227,8 +242,11 @@ async def delete_by_id(context, chat_id: int, message_id: int):
 # ======================================================================
 def bottom_keyboard():
     """دکمه‌های همیشه‌حاضر پایین بات، کنار علامت پیوست."""
+    rows = [[BTN_PLANNER, BTN_HABITS]]
+    if WEBAPP_URL:
+        rows.insert(0, [KeyboardButton("📱 باز کردن اپ", web_app=WebAppInfo(url=WEBAPP_URL))])
     return ReplyKeyboardMarkup(
-        [[BTN_PLANNER, BTN_HABITS]],
+        rows,
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder="از دکمه‌ها استفاده کنید",
@@ -236,11 +254,14 @@ def bottom_keyboard():
 
 
 def main_menu():
-    return InlineKeyboardMarkup([
+    rows = [
         [Btn(BTN_PLANNER, callback_data="planner")],
         [Btn(BTN_HABITS, callback_data="habits")],
         [Btn("🔑 اشتراک من", callback_data="sub")],
-    ])
+    ]
+    if WEBAPP_URL:
+        rows.insert(0, [Btn("📱 باز کردن اپ", web_app=WebAppInfo(url=WEBAPP_URL))])
+    return InlineKeyboardMarkup(rows)
 
 
 def back_button():
@@ -587,14 +608,59 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ======================================================================
-# راه‌اندازی
+# وب‌سرور مینی‌اپ و راه‌اندازی
 # ======================================================================
+async def start_web(app: Application) -> None:
+    if not os.path.exists(INDEX_PATH):
+        print("هشدار: فایل index.html کنار bot.py پیدا نشد؛ صفحهٔ اپ باز نمی‌شود.")
+
+    async def index(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(INDEX_PATH, headers={"Cache-Control": "no-cache"})
+
+    async def health(request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    web_app = web.Application()
+    web_app.add_routes([web.get("/", index), web.get("/health", health)])
+    runner = web.AppRunner(web_app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    app.bot_data["web_runner"] = runner
+    print(f"[مینی‌اپ] وب‌سرور روی پورت {PORT} اجرا شد | index.html: {os.path.exists(INDEX_PATH)}", flush=True)
+    print(f"[مینی‌اپ] آدرس اپ: {WEBAPP_URL or 'تنظیم نشده'}", flush=True)
+
+
+async def set_menu_button(app: Application) -> None:
+    """دکمهٔ «پلنر» کنار کادر نوشتن که مینی‌اپ را باز می‌کند."""
+    if not WEBAPP_URL:
+        return
+    try:
+        await app.bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="پلنر", web_app=WebAppInfo(url=WEBAPP_URL))
+        )
+    except Exception as e:  # آدرس اشتباه نباید کل ربات را از کار بیندازد
+        print("تنظیم دکمهٔ منو ناموفق بود:", e)
+
+
+async def on_start(app: Application) -> None:
+    await start_web(app)
+    await init_db(app)
+    await set_menu_button(app)
+
+
+async def on_stop(app: Application) -> None:
+    runner = app.bot_data.get("web_runner")
+    if runner is not None:
+        await runner.cleanup()
+    await close_db(app)
+
+
 def main():
     app = (
         Application.builder()
         .token(TOKEN)
-        .post_init(init_db)
-        .post_shutdown(close_db)
+        .post_init(on_start)
+        .post_shutdown(on_stop)
         .build()
     )
     private = filters.ChatType.PRIVATE
