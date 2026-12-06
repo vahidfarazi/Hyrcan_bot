@@ -190,6 +190,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
 .toast { position: absolute; inset-inline: 20px; bottom: calc(160px + env(safe-area-inset-bottom)); background: var(--ink); color: var(--bg); padding: 12px 16px; border-radius: 12px; font-size: 14px; text-align: center; opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 12; }
 .toast.on { opacity: 1; transform: none; }
 
+/* ---------- عادت‌ها (کاشی‌ها مثل Habitkit) ---------- */
+.hgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.htile { border-radius: 22px; padding: 14px; min-height: 168px; display: flex; flex-direction: column; background: color-mix(in srgb, var(--hc) 16%, var(--surface)); color: var(--ink); cursor: pointer; transition: background .2s, transform .12s, color .2s; user-select: none; }
+.htile:active { transform: scale(.97); }
+.htile.done { background: var(--hc); color: #fff; }
+.htop { display: flex; align-items: center; justify-content: space-between; }
+.hicon { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; font-size: 22px; background: color-mix(in srgb, var(--hc) 24%, transparent); }
+.htile.done .hicon { background: rgba(255,255,255,.22); }
+.hcheck { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--hc); display: grid; place-items: center; }
+.htile.done .hcheck { background: #fff; border-color: #fff; }
+.hcheck svg { width: 16px; height: 16px; opacity: 0; stroke: var(--hc); }
+.htile.done .hcheck svg { opacity: 1; }
+.hname { font-size: 16px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; padding-top: 14px; margin-top: auto; }
+.hdots { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 10px; }
+.hdots i { height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--hc) 25%, transparent); }
+.hdots i.on { background: var(--hc); }
+.htile.done .hdots i { background: rgba(255,255,255,.35); }
+.htile.done .hdots i.on { background: #fff; }
+.hmeta { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; opacity: .9; margin-top: 8px; }
+.hedit { width: 30px; height: 26px; border-radius: 8px; font-size: 18px; line-height: 1; display: grid; place-items: center; opacity: .7; }
+.htile.done .hedit { color: #fff; }
+.chips-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; }
+.cg-btn { height: 42px; border-radius: 12px; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 20px; }
+.cg-btn.on { border-color: var(--accent); background: var(--soft); }
+.cg-color { width: 100%; aspect-ratio: 1; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
+.cg-color.on { border-color: var(--ink); box-shadow: inset 0 0 0 3px var(--surface); }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -227,8 +254,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
 
   <!-- عادت‌ها -->
   <section class="screen" id="s-habits" aria-label="عادت‌ها">
-    <div class="head"><h1 class="title">عادت‌ها</h1></div>
-    <div id="habits"></div>
+    <div class="head">
+      <h1 class="title">عادت‌ها</h1>
+      <div class="nav"><button class="icon-btn" id="hAdd" aria-label="عادت جدید"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    </div>
+    <p class="hint" id="hSub" style="margin:-6px 0 14px"></p>
+    <div class="hgrid" id="hgrid"></div>
   </section>
 
   <!-- اشتراک -->
@@ -342,6 +373,25 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
     <div class="sheet-body">
       <h3>فیلتر بر اساس برچسب</h3>
       <div class="tag-list" id="tagList"></div>
+    </div>
+  </div>
+
+  <!-- عادت: ساخت و ویرایش -->
+  <div class="sheet" id="habitSheet" role="dialog" aria-label="عادت">
+    <div class="grab"></div>
+    <div class="sheet-body">
+      <h3 id="hSheetTitle"></h3>
+      <label class="lbl" for="hName">نام عادت</label>
+      <input class="input" id="hName" maxlength="60" placeholder="مثلاً: نوشیدن آب" autocomplete="off">
+      <div class="lbl">آیکون</div>
+      <div class="chips-grid" id="hIcons"></div>
+      <div class="lbl">رنگ</div>
+      <div class="chips-grid" id="hColors"></div>
+      <p class="err" id="hErr" role="alert"></p>
+    </div>
+    <div class="sheet-foot">
+      <button class="primary" id="hSave" style="margin-top:0">ذخیره</button>
+      <button class="danger-btn" id="hDel" hidden>حذف این عادت</button>
     </div>
   </div>
 
@@ -542,7 +592,7 @@ async function demoApi(method, path, body) {
   }
   throw fail(404, "not_found");
 }
-const call = (method, path, body) => (LIVE ? api(method, path, body) : demoApi(method, path, body));
+const call = (method, path, body) => (LIVE ? api(method, path, body) : path.startsWith("/api/habits") ? demoHabitApi(method, path, body) : demoApi(method, path, body));
 if (!LIVE) demoSeed();
 
 /* ---------- وضعیت ---------- */
@@ -583,6 +633,7 @@ function chrome(on) { $(".tabs").style.display = on ? "" : "none"; $("#fab").sty
 function showTab(name) {
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === name));
   show("s-" + name);
+  if (name === "habits") loadHabits();
   $("#fab").style.display = name === "planner" ? "grid" : "none";
 }
 function showFatal(msg) { chrome(false); closeSheets(); $("#fatalText").textContent = msg; show("s-fatal"); }
@@ -836,7 +887,7 @@ async function openTagSheet() {
 
 /* ---------- برگه‌ها ---------- */
 function closeSheets() {
-  ["#sheet", "#tagSheet", "#pickSheet"].forEach((s) => $(s).classList.remove("on"));
+  ["#sheet", "#tagSheet", "#pickSheet", "#habitSheet"].forEach((s) => $(s).classList.remove("on"));
   $("#scrim").classList.remove("on");
   $("#scrim2").classList.remove("on");
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -1050,41 +1101,193 @@ function renderPicker() {
 $("#pickPrev").onclick = () => { pickView = firstOfMonth(addDays(pickView, -1)); renderPicker(); };
 $("#pickNext").onclick = () => { pickView = firstOfMonth(addDays(pickView, 32)); renderPicker(); };
 
-/* ---------- عادت‌ها (فعلاً نمونه) ---------- */
+/* ---------- عادت‌ها (کاشی‌ها) ---------- */
 const WD = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
-const habits = [
-  { n: "نوشیدن آب", d: [1, 0, 1, 1, 1, 1, 1] },
-  { n: "مطالعهٔ بیست دقیقه", d: [0, 1, 1, 0, 1, 0, 1] },
-  { n: "پیاده‌روی", d: [0, 0, 0, 0, 0, 0, 0] },
-];
+const HCOL = { green: "#2F9E5E", blue: "#3E63DD", orange: "#F76B15", red: "#E5484D", purple: "#8E4EC6", teal: "#12A594", pink: "#D6409F", yellow: "#D9A400" };
+const HICONS = ["⭐", "💧", "📖", "🏃", "🧘", "💤", "🥗", "✍️", "🎯", "🧠", "🚶", "💊", "🎵", "🧹", "💰", "🌱"];
+let habitState = [];
+let hForm = null;
+function isoOf(dt) { return dt.toISOString().slice(0, 10); }
+function addIso(iso, n) { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function todayIso() { return isoOf(todayDt); }
+function calcStreak(logs, today) {
+  const set = new Set(logs);
+  let best = 0, run = 0, prev = null;
+  for (const d of [...set].sort()) { run = prev && addIso(prev, 1) === d ? run + 1 : 1; best = Math.max(best, run); prev = d; }
+  let cur = 0, d = set.has(today) ? today : addIso(today, -1);
+  while (set.has(d)) { cur++; d = addIso(d, -1); }
+  return { cur, best };
+}
 function renderHabits() {
-  const wrap = $("#habits");
-  if (LIVE) {
-    wrap.innerHTML = '<div class="empty"><strong>به‌زودی</strong>بخش عادت‌ها در نسخهٔ بعد اضافه می‌شود.</div>';
+  const grid = $("#hgrid");
+  grid.innerHTML = "";
+  const t = todayIso();
+  const doneCount = habitState.filter((h) => h.logs.includes(t)).length;
+  $("#hSub").textContent = habitState.length ? fa(doneCount) + " از " + fa(habitState.length) + " عادت امروز انجام شد" : "";
+  if (!habitState.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1"><strong>هنوز عادتی ندارید.</strong>با دکمهٔ + اولین عادت را بسازید.</div>';
     return;
   }
-  wrap.innerHTML = "";
-  habits.forEach((h) => {
-    let streak = 0;
-    for (let i = 6; i >= 0 && h.d[i]; i--) streak++;
-    const row = document.createElement("div");
-    row.className = "habit";
-    row.innerHTML = '<div class="habit-top"><span class="habit-name"></span><span class="habit-streak">' + (streak ? fa(streak) + " روز پیاپی" : "امروز را شروع کنید") + '</span></div><div class="dots"></div>';
-    row.querySelector(".habit-name").textContent = h.n;
-    const dots = row.querySelector(".dots");
-    for (let i = 0; i < 7; i++) {
-      const w = WD[sat0(addDays(todayDt, i - 6))];
-      dots.insertAdjacentHTML("beforeend", '<span class="' + (i === 6 ? "now" : "") + '">' + w + "</span>");
+  habitState.forEach((h) => {
+    const { cur } = calcStreak(h.logs, t);
+    const done = h.logs.includes(t);
+    const tile = el("div", "htile" + (done ? " done" : ""));
+    tile.setAttribute("role", "button");
+    tile.tabIndex = 0;
+    tile.style.setProperty("--hc", HCOL[h.color] || HCOL.green);
+    const top = el("div", "htop");
+    top.append(el("div", "hicon", h.icon));
+    const chk = el("div", "hcheck");
+    chk.innerHTML = CHECK;
+    top.append(chk);
+    tile.append(top, el("div", "hname", h.name));
+    const dots = el("div", "hdots");
+    for (let i = 6; i >= 0; i--) {
+      const iso = addIso(t, -i);
+      const dot = el("i", h.logs.includes(iso) ? "on" : "");
+      dot.title = iso;
+      dots.append(dot);
     }
-    for (let i = 0; i < 7; i++) {
-      const b = document.createElement("button");
-      b.className = "dot-btn" + (h.d[i] ? " on" : "");
-      b.setAttribute("aria-label", WD[sat0(addDays(todayDt, i - 6))]);
-      b.onclick = () => { h.d[i] = h.d[i] ? 0 : 1; renderHabits(); };
-      dots.appendChild(b);
-    }
-    wrap.appendChild(row);
+    tile.append(dots);
+    const meta = el("div", "hmeta");
+    meta.append(el("span", "", cur ? "🔥 " + fa(cur) + " روز پیاپی" : "امروز را شروع کنید"));
+    const ed = el("button", "hedit", "⋯");
+    ed.type = "button";
+    ed.setAttribute("aria-label", "ویرایش عادت");
+    ed.onclick = (e) => { e.stopPropagation(); openHabitEditor(h); };
+    meta.append(ed);
+    tile.append(meta);
+    tile.onclick = () => toggleHabit(h);
+    tile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleHabit(h); } };
+    grid.append(tile);
   });
+}
+async function loadHabits() {
+  try {
+    habitState = (await call("GET", "/api/habits")).habits;
+  } catch (e) { handleError(e); return; }
+  renderHabits();
+}
+async function toggleHabit(h) {
+  const t = todayIso();
+  const want = !h.logs.includes(t);
+  const prev = h.logs.slice();
+  h.logs = want ? [...h.logs, t] : h.logs.filter((x) => x !== t);
+  renderHabits();
+  try {
+    await call("POST", "/api/habits/" + h.id + "/log", { date: t, done: want });
+  } catch (e) {
+    h.logs = prev;
+    renderHabits();
+    handleError(e);
+  }
+}
+function openHabitEditor(h) {
+  hForm = { id: h ? h.id : null, name: h ? h.name : "", icon: h ? h.icon : HICONS[0], color: h ? h.color : "green" };
+  $("#hSheetTitle").textContent = h ? "ویرایش عادت" : "عادت جدید";
+  $("#hSave").textContent = h ? "ذخیره" : "ساختن عادت";
+  $("#hDel").hidden = !h;
+  $("#hName").value = hForm.name;
+  $("#hErr").textContent = "";
+  renderHabitPickers();
+  $("#scrim").classList.add("on");
+  $("#habitSheet").classList.add("on");
+  if (!h) setTimeout(() => $("#hName").focus(), 260);
+}
+function renderHabitPickers() {
+  const ic = $("#hIcons");
+  ic.innerHTML = "";
+  HICONS.forEach((s) => {
+    const b = el("button", "cg-btn" + (hForm.icon === s ? " on" : ""), s);
+    b.type = "button";
+    b.onclick = () => { hForm.icon = s; renderHabitPickers(); };
+    ic.append(b);
+  });
+  const cs = $("#hColors");
+  cs.innerHTML = "";
+  Object.entries(HCOL).forEach(([name, hex]) => {
+    const b = el("button", "cg-color" + (hForm.color === name ? " on" : ""));
+    b.type = "button";
+    b.style.setProperty("--c", hex);
+    b.setAttribute("aria-label", name);
+    b.onclick = () => { hForm.color = name; renderHabitPickers(); };
+    cs.append(b);
+  });
+}
+async function saveHabit() {
+  if (!hForm) return;
+  hForm.name = $("#hName").value.trim();
+  if (!hForm.name) { $("#hErr").textContent = "نام عادت را وارد کنید."; return; }
+  $("#hErr").textContent = "";
+  $("#hSave").disabled = true;
+  try {
+    if (hForm.id == null) {
+      const r = await call("POST", "/api/habits", { name: hForm.name, icon: hForm.icon, color: hForm.color });
+      habitState.push({ id: r.id, name: r.name, icon: r.icon, color: r.color, logs: r.logs || [] });
+    } else {
+      await call("PATCH", "/api/habits/" + hForm.id, { name: hForm.name, icon: hForm.icon, color: hForm.color });
+      Object.assign(habitState.find((x) => x.id === hForm.id), { name: hForm.name, icon: hForm.icon, color: hForm.color });
+    }
+    closeSheets();
+    renderHabits();
+  } catch (e) {
+    if (e.code === "too_many") $("#hErr").textContent = "حداکثر ۳۰ عادت می‌توانید داشته باشید.";
+    else if (e.status === 400) $("#hErr").textContent = "اطلاعات معتبر نیست.";
+    else handleError(e);
+  } finally { $("#hSave").disabled = false; }
+}
+async function deleteHabit() {
+  if (!hForm || hForm.id == null) return;
+  if (!(await confirmBox("این عادت و تاریخچه‌اش حذف شود؟"))) return;
+  try {
+    await call("DELETE", "/api/habits/" + hForm.id);
+    habitState = habitState.filter((x) => x.id !== hForm.id);
+    closeSheets();
+    renderHabits();
+  } catch (e) { handleError(e); }
+}
+$("#hAdd").onclick = () => openHabitEditor(null);
+$("#hSave").onclick = saveHabit;
+$("#hDel").onclick = deleteHabit;
+$("#hName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveHabit(); } });
+
+/* ---------- سرور نمایشی عادت‌ها (فقط بیرون از تلگرام) ---------- */
+let demoH = null;
+function demoHabitApi(method, path, body) {
+  const p = new URL(path, "http://demo.local").pathname;
+  if (!demoH) {
+    const t = todayIso();
+    demoH = { next: 10, list: [
+      { id: 1, name: "نوشیدن آب", icon: "💧", color: "blue", logs: [addIso(t, -1), addIso(t, -2), addIso(t, -3)] },
+      { id: 2, name: "مطالعه", icon: "📖", color: "purple", logs: [addIso(t, -2), addIso(t, -4)] },
+      { id: 3, name: "ورزش", icon: "🏃", color: "orange", logs: [] },
+    ] };
+  }
+  const out = (h) => {
+    const { cur, best } = calcStreak(h.logs, todayIso());
+    return clone({ id: h.id, name: h.name, icon: h.icon, color: h.color, logs: h.logs.slice().sort(), streak: cur, best, done_today: h.logs.includes(todayIso()) });
+  };
+  if (p === "/api/habits" && method === "GET") return { habits: demoH.list.map(out) };
+  if (p === "/api/habits" && method === "POST") {
+    const name = String((body && body.name) || "").trim();
+    if (!name) throw fail(400, "bad_request");
+    const h = { id: demoH.next++, name: name.slice(0, 60), icon: body.icon || "⭐", color: body.color || "green", logs: [] };
+    demoH.list.push(h);
+    return out(h);
+  }
+  const m = p.match(/^\/api\/habits\/(\d+)(\/log)?$/);
+  if (m) {
+    const h = demoH.list.find((x) => x.id === +m[1]);
+    if (!h) throw fail(404, "not_found");
+    if (m[2]) {
+      if (body.done) { if (!h.logs.includes(body.date)) h.logs.push(body.date); }
+      else h.logs = h.logs.filter((x) => x !== body.date);
+      return { ok: true };
+    }
+    if (method === "DELETE") { demoH.list = demoH.list.filter((x) => x !== h); return { ok: true }; }
+    if (method === "PATCH") { for (const k of ["name", "icon", "color"]) if (k in body) h[k] = body[k]; return { ok: true }; }
+  }
+  throw fail(404, "not_found");
 }
 
 /* ---------- اشتراک ---------- */
