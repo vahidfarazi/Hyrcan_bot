@@ -87,16 +87,6 @@ async def close_db() -> None:
 
 
 # ---------- وظایف ----------
-async def get_tasks(chat_id: int, jy: int, jm: int, jd: int) -> list[tuple[str, bool]]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT text, done FROM tasks WHERE chat_id=%s AND jy=%s AND jm=%s AND jd=%s ORDER BY id",
-            (chat_id, jy, jm, jd),
-        )
-        rows = await cur.fetchall()
-    return [(r[0], r[1]) for r in rows]
-
-
 async def get_month_tasks(chat_id: int, jy: int, jm: int) -> list[tuple]:
     """فهرست (id, روز، متن، انجام‌شده) برای یک ماه شمسی."""
     async with pool.connection() as conn:
@@ -117,11 +107,22 @@ async def create_task(chat_id: int, jy: int, jm: int, jd: int, text: str) -> int
     return row[0]
 
 
-async def set_task_done(chat_id: int, task_id: int, done: bool) -> bool:
+async def update_task(chat_id: int, task_id: int, text: str | None = None, done: bool | None = None) -> bool:
+    """متن و/یا وضعیت انجام‌شدن یک وظیفه را عوض می‌کند. فقط وظیفهٔ خود کاربر قابل تغییر است."""
+    sets, params = [], []
+    if text is not None:
+        sets.append("text=%s")
+        params.append(text)
+    if done is not None:
+        sets.append("done=%s")
+        params.append(done)
+    if not sets:
+        return False
+    params += [task_id, chat_id]
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "UPDATE tasks SET done=%s WHERE id=%s AND chat_id=%s RETURNING id",
-            (done, task_id, chat_id),
+            "UPDATE tasks SET " + ", ".join(sets) + " WHERE id=%s AND chat_id=%s RETURNING id",
+            tuple(params),
         )
         return bool(await cur.fetchone())
 
@@ -360,12 +361,20 @@ async def api_update_task(request: web.Request) -> web.Response:
     uid = request["user_id"]
     if not await has_access(uid):
         return jerr(403, "no_access")
-    data = await read_json(request)
-    done = (data or {}).get("done")
-    if not isinstance(done, bool) or not request.match_info["id"].isdigit():
+    if not request.match_info["id"].isdigit():
         return jerr(400, "bad_request")
-    ok = await set_task_done(uid, int(request.match_info["id"]), done)
-    return web.json_response({"ok": True}) if ok else jerr(404, "not_found")
+    data = await read_json(request) or {}
+    done, text = data.get("done"), data.get("text")
+    if done is not None and not isinstance(done, bool):
+        return jerr(400, "bad_request")
+    if text is not None:
+        if not isinstance(text, str) or not text.strip():
+            return jerr(400, "bad_request")
+        text = text.strip()[:MAX_TASK_LEN]
+    if done is None and text is None:
+        return jerr(400, "bad_request")
+    ok = await update_task(uid, int(request.match_info["id"]), text=text, done=done)
+    return web.json_response({"ok": True, "t": text}) if ok else jerr(404, "not_found")
 
 
 async def api_delete_task(request: web.Request) -> web.Response:
