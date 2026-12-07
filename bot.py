@@ -52,15 +52,14 @@ async def send_launcher(update: Update, text: str):
 
 # ---------- دستورهای همگانی ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # کیبوردِ پایین نسخه‌های قبلی (دکمه‌های پلنر/هبیت) را از چت کاربر پاک می‌کند
-    try:
-        tmp = await update.effective_message.reply_text("…", reply_markup=ReplyKeyboardRemove())
-        await tmp.delete()
-    except Exception:
-        pass
+    # یک پیام بدون چشمک: کیبورد قدیمی را همین‌جا برمی‌دارد و پیام ماندگار است
+    message = update.effective_message
+    if message is None:
+        return
+    await message.reply_text("پلنر آماده است ✅", reply_markup=ReplyKeyboardRemove())
     await send_launcher(
         update,
-        "سلام! 👋\nپلنر داخل اپ است. برای شروع روی دکمهٔ زیر بزنید.\n\n"
+        "برای ورود به پلنر، روی دکمهٔ زیر بزنید.\n\n"
         "هر وقت خواستید، دکمهٔ «پلنر» کنار کادر نوشتن هم اپ را باز می‌کند.",
     )
 
