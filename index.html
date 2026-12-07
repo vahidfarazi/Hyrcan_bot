@@ -1014,20 +1014,23 @@ function place(x) {
 function applyServerTask(x) { removeById(x.id); place(x); }
 
 async function toggleDone(x) {
-  const prev = x.done;
-  patchLocal(x.id, { done: !prev });
+  const prev = { done: x.done, status: x.status, pct: x.pct, progress: x.progress, subs: clone(x.subs) };
+  const nd = !x.done;
+  patchLocal(x.id, { done: nd, status: nd ? "done" : "not_started", pct: nd ? 100 : 0, progress: nd ? 100 : 0, subs: x.subs.map((q) => ({ t: q.t, done: nd })) });
   rerender();
-  try { await call("PATCH", "/api/tasks/" + x.id, { done: !prev }); }
-  catch (e) { patchLocal(x.id, { done: prev }); rerender(); handleError(e); }
+  try { await call("PATCH", "/api/tasks/" + x.id, { done: nd }); }
+  catch (e) { patchLocal(x.id, prev); rerender(); handleError(e); }
 }
 async function toggleSub(x, i) {
-  const prev = clone(x.subs);
+  const prev = { done: x.done, status: x.status, pct: x.pct, subs: clone(x.subs) };
   const next = clone(x.subs);
   next[i].done = !next[i].done;
-  patchLocal(x.id, { subs: clone(next) });
+  const n = next.filter((q) => q.done).length;
+  const status = n === next.length ? "done" : n > 0 ? "in_progress" : "not_started";
+  patchLocal(x.id, { subs: clone(next), status, done: status === "done", pct: Math.round((n * 100) / next.length) });
   rerender();
   try { await call("PATCH", "/api/tasks/" + x.id, { subs: next }); }
-  catch (e) { patchLocal(x.id, { subs: prev }); rerender(); handleError(e); }
+  catch (e) { patchLocal(x.id, prev); rerender(); handleError(e); }
 }
 
 /* ---------- بارگذاری ماه از سرور ---------- */
@@ -2116,4 +2119,4 @@ async function boot() {
 boot();
 </script>
 </body>
-      </html>
+  </html>
