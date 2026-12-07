@@ -272,6 +272,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
 .wd-row .wbar > i { display: block; height: 100%; background: var(--hc); border-radius: 6px; }
 .wd-row span:last-child { color: var(--muted); text-align: end; }
 
+.hprog { font-size: 12px; opacity: .9; margin-top: 2px; }
+.suggest button.on { background: var(--accent); color: var(--accent-ink); border-style: solid; border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -446,6 +448,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
         <button type="button" data-kind="quit">ترک عادت</button>
       </div>
       <p class="note" id="hKindNote"></p>
+      <div class="lbl" id="hTypeLbl">نوع ثبت</div>
+      <div class="seg" id="hType">
+        <button type="button" data-type="yesno">بله / خیر</button>
+        <button type="button" data-type="step">قدم‌به‌قدم</button>
+        <button type="button" data-type="value">مقدار دلخواه</button>
+      </div>
+      <p class="note" id="hTypeNote"></p>
+      <div id="hTargetBox"><label class="lbl" for="hTarget">هدف روزانه (تعداد)</label><input class="input" id="hTarget" type="number" inputmode="numeric" min="1" max="1000" value="1"></div>
+      <div class="lbl">دسته‌بندی</div>
+      <div class="suggest" id="hCats" style="margin-top:0"></div>
+      <input class="input" id="hCatNew" maxlength="30" placeholder="دستهٔ سفارشی (اختیاری)" autocomplete="off" style="margin-top:8px">
       <label class="lbl" for="hGoal">هدف روزهای پیاپی (۰ = بدون هدف)</label>
       <input class="input" id="hGoal" type="number" inputmode="numeric" min="0" max="3650" placeholder="مثلاً ۲۱">
       <div class="lbl">یادآور روزانه</div>
@@ -487,7 +500,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
     </div>
     <div class="hd-goal" id="hdGoal" hidden></div>
     <div class="hd-card">
-      <div class="hd-cardtitle">روند یک سال اخیر</div>
+      <div class="hd-month" style="margin-bottom:10px"><button class="icon-btn" id="hdYPrev" aria-label="سال قبل"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button><b id="hdYear"></b><button class="icon-btn" id="hdYNext" aria-label="سال بعد"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button></div>
       <div class="heat-wrap">
         <div class="heat-months" id="hdHeatMonths"></div>
         <div class="heat" id="hdHeat"></div>
@@ -498,7 +511,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
       <div class="donut-row" id="hdDonut"></div>
       <div class="hd-cardtitle" style="margin-top:14px;font-size:13px">۱۲ هفتهٔ اخیر (درصد انجام)</div>
       <div class="stat-chart" id="hdWeeks"></div>
-      <div class="hd-cardtitle" style="margin-top:14px;font-size:13px">۶ ماه اخیر (درصد انجام)</div>
+      <div class="hd-cardtitle" style="margin-top:14px;font-size:13px">نمودار ماهانهٔ سال (تعداد روز انجام‌شده)</div>
       <div class="stat-chart" id="hdMonths"></div>
       <div class="hd-cardtitle" style="margin-top:14px;font-size:13px">روزهای هفته (۳۶۵ روز اخیر)</div>
       <div id="hdWeekdays"></div>
@@ -516,6 +529,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
     </div>
   </div>
 
+  <div class="sheet" id="valSheet" role="dialog" aria-label="ثبت مقدار">
+    <div class="grab"></div>
+    <div class="sheet-body">
+      <h3 id="valTitle"></h3>
+      <label class="lbl" for="valInput">مقدار</label>
+      <input class="input" id="valInput" type="number" inputmode="numeric" min="0" max="100000" placeholder="مثلاً ۲۵">
+      <p class="err" id="valErr" role="alert"></p>
+    </div>
+    <div class="sheet-foot"><button class="primary" id="valSave" style="margin-top:0">ثبت</button></div>
+  </div>
   <div class="toast" id="toast" role="status"></div>
 </div>
 
@@ -1008,7 +1031,7 @@ async function openTagSheet() {
 
 /* ---------- برگه‌ها ---------- */
 function closeSheets() {
-  ["#sheet", "#tagSheet", "#pickSheet", "#habitSheet"].forEach((s) => $(s).classList.remove("on"));
+  ["#sheet", "#tagSheet", "#pickSheet", "#habitSheet", "#valSheet"].forEach((s) => $(s).classList.remove("on"));
   $("#scrim").classList.remove("on");
   $("#scrim2").classList.remove("on");
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -1235,11 +1258,20 @@ const HICON_GROUPS = [
   ["طبیعت و حیوانات", ["🌱", "🌞", "🌙", "🌊", "⛰️", "🐶", "🐱", "🐟", "🐦", "🌸", "🍀", "🌳", "🐢", "🦋", "🐝", "🌵"]],
   ["خلاقیت و سرگرمی", ["🎨", "🎵", "🎹", "🎸", "📷", "✈️", "🎬", "🎁", "🍳", "🧁", "🍵", "🧶", "🪁", "🎭", "🖌️", "🎤"]],
 ];
+const HCATS = ["سلامتی", "رشد", "ایمان", "مالی", "هنر", "کاری", "ذهن و روان", "تناسب اندام", "آموزش", "خانواده", "ارتباطات", "روز", "شب", "سایر"];
+const TYPE_NOTE = {
+  yesno: "ثبت یک‌بار در روز: انجام شد یا نشد.",
+  step: "هر بار که انجام دادید یک واحد اضافه می‌شود تا به هدف روزانه برسید.",
+  value: "هر بار مقدار دلخواهی (مثلاً تعداد صفحات) وارد می‌کنید. رسیدن به هدف، روز را کامل می‌کند.",
+};
 let habitState = [];
 let hForm = null;
 let hDetailId = null;
 let hDetailView = null;
+let hDetailYear = null;
 let hIconGroup = 0;
+let hValTarget = null;
+const MEASURE = (h) => h.kind !== "quit" && h.htype !== "yesno";
 function isoOf(dt) { return dt.toISOString().slice(0, 10); }
 function addIso(iso, n) { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 function todayIso() { return isoOf(todayDt); }
@@ -1277,6 +1309,7 @@ function renderHabits() {
     chk.innerHTML = CHECK;
     top.append(chk);
     tile.append(top, el("div", "hname", h.name));
+    if (MEASURE(h)) tile.append(el("div", "hprog", fa(h.values[todayIso()] || 0) + " از " + fa(h.target) + " امروز"));
     const dots = el("div", "hdots");
     for (let i = 6; i >= 0; i--) {
       const iso = addIso(t, -i);
@@ -1297,8 +1330,8 @@ function renderHabits() {
     ed.onclick = (e) => { e.stopPropagation(); openDetail(h.id); };
     meta.append(ed);
     tile.append(meta);
-    tile.onclick = () => toggleToday(h);
-    tile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleToday(h); } };
+    tile.onclick = () => tapTile(h);
+    tile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tapTile(h); } };
     grid.append(tile);
   });
 }
@@ -1312,18 +1345,27 @@ function renderAll() {
   renderHabits();
   if (hDetailId != null) renderDetail();
 }
+function tapTile(h) {
+  const t = todayIso();
+  if (h.htype === "step" && MEASURE(h)) setValue(h, t, (h.values[t] || 0) + 1);
+  else if (MEASURE(h)) openValueSheet(h, t);
+  else toggleToday(h);
+}
 
 /* ---------- ثبت روز ---------- */
-// ساختن عادت: ثبت = انجام شد. ترک عادت: ثبت = لغزش (انجام‌نشده).
+// بله/خیر - ساختن عادت: ثبت = انجام شد. ترک عادت: ثبت = لغزش.
 async function setDay(h, iso, wantDone) {
   const prev = h.done.slice();
+  const prevVal = h.values[iso];
   h.done = wantDone ? [...new Set([...h.done, iso])].sort() : h.done.filter((x) => x !== iso);
+  if (wantDone) h.values[iso] = 1; else delete h.values[iso];
   renderAll();
   const logged = h.kind === "quit" ? !wantDone : wantDone;
   try {
     await call("POST", "/api/habits/" + h.id + "/log", { date: iso, done: logged });
   } catch (e) {
     h.done = prev;
+    if (prevVal === undefined) delete h.values[iso]; else h.values[iso] = prevVal;
     renderAll();
     handleError(e);
   }
@@ -1332,11 +1374,46 @@ function toggleToday(h) {
   const t = todayIso();
   setDay(h, t, !h.done.includes(t));
 }
+// قدم‌به‌قدم و مقدار دلخواه: ذخیرهٔ مقدار همان روز
+async function setValue(h, iso, v) {
+  const prevDone = h.done.slice();
+  const prevVal = h.values[iso];
+  if (v > 0) h.values[iso] = v; else delete h.values[iso];
+  h.done = v >= h.target ? [...new Set([...h.done, iso])].sort() : h.done.filter((x) => x !== iso);
+  renderAll();
+  try {
+    await call("POST", "/api/habits/" + h.id + "/log", { date: iso, value: v });
+  } catch (e) {
+    h.done = prevDone;
+    if (prevVal === undefined) delete h.values[iso]; else h.values[iso] = prevVal;
+    renderAll();
+    handleError(e);
+  }
+}
+function openValueSheet(h, iso) {
+  hValTarget = { h, iso };
+  $("#valTitle").textContent = "مقدار برای «" + h.name + "» (" + labelYMD(jp(new Date(iso + "T12:00:00Z")) && { ...jp(new Date(iso + "T12:00:00Z")), y: jp(new Date(iso + "T12:00:00Z")).y, m: jp(new Date(iso + "T12:00:00Z")).m, d: jp(new Date(iso + "T12:00:00Z")).d }) + ")";
+  $("#valInput").value = h.values[iso] || "";
+  $("#valErr").textContent = "";
+  $("#scrim").classList.add("on");
+  $("#valSheet").classList.add("on");
+  setTimeout(() => $("#valInput").focus(), 260);
+}
+async function saveValue() {
+  if (!hValTarget) return;
+  const raw = $("#valInput").value.trim();
+  const v = raw === "" ? 0 : Number(raw);
+  if (!Number.isInteger(v) || v < 0 || v > 100000) { $("#valErr").textContent = "عددی صحیح بین ۰ تا ۱۰۰٬۰۰۰ وارد کنید."; return; }
+  const { h, iso } = hValTarget;
+  closeSheets();
+  setValue(h, iso, v);
+}
 
 /* ---------- جزئیات عادت ---------- */
 function openDetail(id) {
   hDetailId = id;
   hDetailView = firstOfMonth(todayDt);
+  hDetailYear = jp(todayDt).y;
   $("#hDetail").classList.add("on");
   renderDetail();
   $("#hDetail").scrollTop = 0;
@@ -1349,15 +1426,15 @@ function renderDetail() {
   const h = habitState.find((x) => x.id === hDetailId);
   if (!h) { closeDetail(); return; }
   const color = HCOL[h.color] || HCOL.green;
-  const root = $("#hDetail");
-  root.style.setProperty("--hc", color);
+  $("#hDetail").style.setProperty("--hc", color);
   const t = todayIso();
   const { cur, best } = calcStreak(h.done, t);
   $("#hdIcon").textContent = h.icon;
   $("#hdName").textContent = h.name;
   $("#hdDesc").textContent = h.description || "";
   $("#hdDesc").hidden = !h.description;
-  $("#hdKind").textContent = h.kind === "quit" ? "ترک عادت" : "ساختن عادت";
+  const kindTxt = h.kind === "quit" ? "ترک عادت" : (MEASURE(h) ? (h.htype === "step" ? "قدم‌به‌قدم" : "مقدار دلخواه") + " · هدف " + fa(h.target) : "ساختن عادت");
+  $("#hdKind").textContent = kindTxt + " · " + (h.category || "سایر");
   $("#hdCur").textContent = fa(cur);
   $("#hdBest").textContent = fa(best);
   $("#hdTotal").textContent = fa(h.done.length);
@@ -1373,50 +1450,39 @@ function renderDetail() {
     bar.append(fill);
     goalBox.append(bar);
   }
+  $("#hdYear").textContent = fa(hDetailYear);
   renderHeat(h);
   renderStats(h);
   renderDetailMonth(h);
 }
 function renderHeat(h) {
-  const t = todayDt;
-  const set = new Set(h.done);
-  const weeks = 22;
-  const satStart = addDays(t, -sat0(t));           // شنبهٔ این هفته
-  const months = $("#hdHeatMonths");
-  const heat = $("#hdHeat");
+  const months = $("#hdHeatMonths"), heat = $("#hdHeat");
   months.innerHTML = "";
   heat.innerHTML = "";
-  for (let c = 0; c < weeks; c++) {
-    const colStart = addDays(satStart, -(weeks - 1 - c) * 7);
-    const j = jp(colStart);
-    const lbl = el("span", "", j.d <= 7 ? MONTHS[j.m - 1].slice(0, 4) : "");
-    months.append(lbl);
+  const start = dateOfJalali(hDetailYear, 1, 1);
+  const end = addDays(dateOfJalali(hDetailYear + 1, 1, 1), -1);
+  const startSat = addDays(start, -sat0(start));
+  const ncol = Math.floor(Math.round((end - startSat) / 86400000) / 7) + 1;
+  months.style.gridTemplateColumns = heat.style.gridTemplateColumns = "repeat(" + ncol + ", minmax(0, 1fr))";
+  const doneSet = new Set(h.done);
+  for (let c = 0; c < ncol; c++) {
+    const colStart = addDays(startSat, c * 7);
+    let lbl = "";
     for (let r = 0; r < 7; r++) {
-      const dt = addDays(colStart, r);
-      const iso = isoOf(dt);
-      const cell = el("i", (set.has(iso) ? "on" : "") + (dt > t ? " fut" : ""));
+      const dt = addDays(colStart, r), j = jp(dt);
+      if (j.d === 1 && j.y === hDetailYear) { lbl = MONTHS[j.m - 1].slice(0, 4); break; }
+    }
+    months.append(el("span", "", lbl));
+    for (let r = 0; r < 7; r++) {
+      const dt = addDays(colStart, r), iso = isoOf(dt);
+      const outside = dt < start || dt > end || dt > todayDt;
+      const cell = el("i", (doneSet.has(iso) ? "on" : "") + (outside ? " fut" : ""));
+      if (!outside && MEASURE(h) && h.values[iso]) cell.style.opacity = String(Math.min(1, 0.35 + 0.65 * (h.values[iso] / h.target)));
       cell.title = iso;
       heat.append(cell);
     }
   }
 }
-function renderDetailMonth(h) {
-  const v = hDetailView;
-  const j = jp(v);
-  $("#hdMonthTitle").textContent = MONTHS[j.m - 1] + " " + fa(j.y);
-  const doneKeys = new Set(h.done.map(isoKey));
-  buildGrid($("#hdGrid"), v, G(1970, 1, 1), (dt) => pickDetailDay(h, dt), (k) => doneKeys.has(k));
-  const cells = $("#hdGrid").querySelectorAll(".day:not(.blank)");
-  monthDays(v).forEach((dt, i) => { if (cells[i] && h.done.includes(isoOf(dt))) cells[i].classList.add("done-day"); });
-  // نرخ این ماه: روزهای گذشته یا امروز که انجام شده‌اند
-  const today = todayDt;
-  const days = monthDays(v).filter((dt) => dt <= today);
-  const doneN = days.filter((dt) => h.done.includes(isoOf(dt))).length;
-  const pct = days.length ? Math.round((doneN / days.length) * 100) : 0;
-  $("#hdRate").textContent = days.length ? "این ماه: " + fa(doneN) + " از " + fa(days.length) + " روز (" + fa(pct) + "٪)" : "این ماه هنوز روزی نگذشته است";
-}
-
-/* ---------- نمودارهای آمار (SVG بدون کتابخانه) ---------- */
 function svgBars(vals, labels, color) {
   const W = 320, H = 130, pad = 22, n = vals.length, gap = 6;
   const bw = (W - gap * (n - 1)) / n;
@@ -1435,15 +1501,50 @@ function svgDonut(pct, color) {
   const r = 34, c = 2 * Math.PI * r, off = c * (1 - pct / 100);
   return `<svg width="86" height="86" viewBox="0 0 86 86" role="img" aria-label="${fa(Math.round(pct))}٪"><circle cx="43" cy="43" r="${r}" fill="none" stroke="var(--line)" stroke-width="9"/><circle cx="43" cy="43" r="${r}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 43 43)"/><text x="43" y="48" text-anchor="middle" style="font-size:15px;font-weight:700;fill:var(--ink)">${fa(Math.round(pct))}٪</text></svg>`;
 }
+function svgLine(vals, labels, color) {
+  const W = 320, H = 150, padB = 22, padT = 12, n = vals.length;
+  const max = Math.max(1, ...vals);
+  const x = (i) => 10 + (i * (W - 20)) / (n - 1);
+  const y = (v) => padT + (H - padB - padT) * (1 - v / max);
+  const d = vals.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  const area = d + " L" + x(n - 1).toFixed(1) + " " + (H - padB) + " L" + x(0).toFixed(1) + " " + (H - padB) + " Z";
+  let out = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="نمودار ماهانه">';
+  out += '<defs><linearGradient id="lgArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + color + '" stop-opacity=".35"/><stop offset="1" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>';
+  out += '<line x1="0" y1="' + (H - padB) + '" x2="' + W + '" y2="' + (H - padB) + '" stroke="var(--line)"/>';
+  out += '<path d="' + area + '" fill="url(#lgArea)"/><path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.5" stroke-linejoin="round"/>';
+  vals.forEach((v, i) => {
+    out += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="3" fill="' + color + '"/>';
+    out += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + labels[i] + "</text>";
+  });
+  return out + "</svg>";
+}
+function renderDetailMonth(h) {
+  const v = hDetailView;
+  const j = jp(v);
+  $("#hdMonthTitle").textContent = MONTHS[j.m - 1] + " " + fa(j.y);
+  const doneKeys = new Set(h.done.map(isoKey));
+  buildGrid($("#hdGrid"), v, G(1970, 1, 1), (dt) => pickDetailDay(h, dt), (k) => doneKeys.has(k));
+  const cells = $("#hdGrid").querySelectorAll(".day:not(.blank)");
+  monthDays(v).forEach((dt, i) => { if (cells[i] && h.done.includes(isoOf(dt))) cells[i].classList.add("done-day"); });
+  const days = monthDays(v).filter((dt) => dt <= todayDt);
+  const doneN = days.filter((dt) => h.done.includes(isoOf(dt))).length;
+  const pct = days.length ? Math.round((doneN / days.length) * 100) : 0;
+  $("#hdRate").textContent = days.length ? "این ماه: " + fa(doneN) + " از " + fa(days.length) + " روز (" + fa(pct) + "٪)" : "این ماه هنوز روزی نگذشته است";
+}
+function pickDetailDay(h, dt) {
+  if (dt > todayDt) { toast("روزهای آینده قابل ثبت نیستند"); return; }
+  if (dt < addDays(todayDt, -364)) { toast("فقط ۳۶۵ روز اخیر قابل ثبت است"); return; }
+  const iso = isoOf(dt);
+  if (MEASURE(h)) { openValueSheet(h, iso); return; }
+  setDay(h, iso, !h.done.includes(iso));
+}
 function renderStats(h) {
   const t = todayDt;
   const set = new Set(h.done);
   const color = HCOL[h.color] || HCOL.green;
-  // درصد انجام در ۳۰ روز اخیر
   let last30 = 0;
   for (let i = 0; i < 30; i++) if (set.has(isoOf(addDays(t, -i)))) last30++;
-  $("#hdDonut").innerHTML = svgDonut((last30 / 30) * 100, color) + `<div class="dtext"><b>${fa(last30)} از ۳۰</b>روز اخیر انجام شد</div>`;
-  // ۱۲ هفتهٔ اخیر (هفته از شنبه)
+  $("#hdDonut").innerHTML = svgDonut((last30 / 30) * 100, color) + '<div class="dtext"><b>' + fa(last30) + " از ۳۰</b>روز اخیر انجام شد</div>";
   const satNow = addDays(t, -sat0(t));
   const wVals = [], wLabels = [];
   for (let w = 11; w >= 0; w--) {
@@ -1455,34 +1556,20 @@ function renderStats(h) {
     wLabels.push(fa(jp(start).d));
   }
   $("#hdWeeks").innerHTML = svgBars(wVals, wLabels, color);
-  // ۶ ماه اخیر
-  const mVals = [], mLabels = [];
-  let first = firstOfMonth(t);
-  const months = [];
-  for (let i = 0; i < 6; i++) { months.unshift(first); first = firstOfMonth(addDays(first, -1)); }
-  months.forEach((m) => {
-    const days = monthDays(m).filter((dt) => dt <= t);
-    const n = days.filter((dt) => set.has(isoOf(dt))).length;
-    mVals.push(days.length ? (n / days.length) * 100 : 0);
-    mLabels.push(MONTHS[jp(m).m - 1].slice(0, 4));
-  });
-  $("#hdMonths").innerHTML = svgBars(mVals, mLabels, color);
-  // روزهای هفته (۳۶۵ روز اخیر)
-  const counts = [0, 0, 0, 0, 0, 0, 0];
-  h.done.forEach((iso) => { counts[(new Date(iso + "T12:00:00Z").getUTCDay() + 1) % 7]++; });
-  const maxC = Math.max(1, ...counts);
-  $("#hdWeekdays").innerHTML = WD.map((w, i) => `<div class="wd-row"><span>${w}</span><div class="wbar"><i style="width:${(counts[i] / maxC) * 100}%"></i></div><span>${fa(counts[i])}</span></div>`).join("");
-}
-function pickDetailDay(h, dt) {
-  if (dt > todayDt) { toast("روزهای آینده قابل ثبت نیستند"); return; }
-  if (dt < addDays(todayDt, -364)) { toast("فقط ۳۶۵ روز اخیر قابل ثبت است"); return; }
-  const iso = isoOf(dt);
-  setDay(h, iso, !h.done.includes(iso));
+  const counts = new Array(12).fill(0);
+  h.done.forEach((iso) => { const j = jp(new Date(iso + "T12:00:00Z")); if (j.y === hDetailYear) counts[j.m - 1]++; });
+  $("#hdMonths").innerHTML = svgLine(counts, MONTHS.map((m) => m.slice(0, 4)), color);
+  const wd = [0, 0, 0, 0, 0, 0, 0];
+  h.done.forEach((iso) => { wd[(new Date(iso + "T12:00:00Z").getUTCDay() + 1) % 7]++; });
+  const maxC = Math.max(1, ...wd);
+  $("#hdWeekdays").innerHTML = WD.map((w, i) => '<div class="wd-row"><span>' + w + '</span><div class="wbar"><i style="width:' + (wd[i] / maxC) * 100 + '%"></i></div><span>' + fa(wd[i]) + "</span></div>").join("");
 }
 $("#hdBack").onclick = closeDetail;
 $("#hdEdit").onclick = () => { const h = habitState.find((x) => x.id === hDetailId); if (h) openHabitEditor(h); };
 $("#hdPrevM").onclick = () => { hDetailView = firstOfMonth(addDays(hDetailView, -1)); renderDetail(); };
 $("#hdNextM").onclick = () => { const n = firstOfMonth(addDays(hDetailView, 32)); if (n <= firstOfMonth(todayDt)) { hDetailView = n; renderDetail(); } };
+$("#hdYPrev").onclick = () => { hDetailYear -= 1; renderDetail(); };
+$("#hdYNext").onclick = () => { if (hDetailYear < jp(todayDt).y) { hDetailYear += 1; renderDetail(); } };
 
 /* ---------- فرم ساخت و ویرایش ---------- */
 const KIND_NOTE = {
@@ -1490,9 +1577,7 @@ const KIND_NOTE = {
   quit: "از اول کاملاً انجام‌شده حساب می‌شود. فقط روزهای لغزش را ثبت کنید. زنجیره از آخرین لغزش شمرده می‌شود.",
 };
 function openHabitEditor(h) {
-  hForm = { id: h ? h.id : null, name: h ? h.name : "", description: h ? h.description || "" : "", kind: h ? h.kind : "build", goal: h && h.goal ? h.goal : "", icon: h ? h.icon : "⭐", color: h ? h.color : "green", remind: h && h.remind ? h.remind : null };
-  $("#hRemOn").checked = !!hForm.remind;
-  $("#hRemTime").value = hForm.remind || "08:00";
+  hForm = { id: h ? h.id : null, name: h ? h.name : "", description: h ? h.description || "" : "", kind: h ? h.kind : "build", goal: h && h.goal ? h.goal : "", icon: h ? h.icon : "⭐", color: h ? h.color : "green", remind: h && h.remind ? h.remind : null, htype: h ? h.htype : "yesno", target: h ? h.target : 1, category: h ? h.category : "سایر" };
   hIconGroup = Math.max(0, HICON_GROUPS.findIndex(([, list]) => list.includes(hForm.icon)));
   $("#hSheetTitle").textContent = h ? "ویرایش عادت" : "عادت جدید";
   $("#hSave").textContent = h ? "ذخیره" : "ساختن عادت";
@@ -1500,6 +1585,10 @@ function openHabitEditor(h) {
   $("#hName").value = hForm.name;
   $("#hDesc").value = hForm.description;
   $("#hGoal").value = hForm.goal;
+  $("#hTarget").value = hForm.target;
+  $("#hCatNew").value = "";
+  $("#hRemOn").checked = !!hForm.remind;
+  $("#hRemTime").value = hForm.remind || "08:00";
   $("#hErr").textContent = "";
   renderHabitPickers();
   $("#scrim").classList.add("on");
@@ -1510,6 +1599,21 @@ function openHabitEditor(h) {
 function renderHabitPickers() {
   document.querySelectorAll("#hKind button").forEach((b) => b.classList.toggle("on", b.dataset.kind === hForm.kind));
   $("#hKindNote").textContent = KIND_NOTE[hForm.kind];
+  const isQuit = hForm.kind === "quit";
+  $("#hType").hidden = isQuit;
+  $("#hTypeNote").hidden = isQuit;
+  $("#hTargetBox").hidden = isQuit || hForm.htype === "yesno";
+  document.querySelectorAll("#hType button").forEach((b) => b.classList.toggle("on", b.dataset.type === hForm.htype));
+  $("#hTypeNote").textContent = TYPE_NOTE[hForm.htype];
+  const cats = $("#hCats");
+  cats.innerHTML = "";
+  const list = HCATS.includes(hForm.category) ? HCATS : [hForm.category].concat(HCATS);
+  list.forEach((c) => {
+    const b = el("button", hForm.category === c ? "on" : "", c);
+    b.type = "button";
+    b.onclick = () => { hForm.category = c; $("#hCatNew").value = ""; renderHabitPickers(); };
+    cats.append(b);
+  });
   const tabs = $("#hIconTabs");
   tabs.innerHTML = "";
   HICON_GROUPS.forEach(([title], i) => {
@@ -1540,23 +1644,28 @@ function renderHabitPickers() {
 document.querySelectorAll("#hKind button").forEach((b) => {
   b.onclick = () => { if (hForm) { hForm.kind = b.dataset.kind; renderHabitPickers(); } };
 });
+document.querySelectorAll("#hType button").forEach((b) => {
+  b.onclick = () => { if (hForm) { hForm.htype = b.dataset.type; renderHabitPickers(); } };
+});
+$("#hCatNew").addEventListener("change", (e) => { if (hForm && e.target.value.trim()) { hForm.category = e.target.value.trim(); renderHabitPickers(); } });
 async function saveHabit() {
   if (!hForm) return;
   const name = $("#hName").value.trim();
   if (!name) { $("#hErr").textContent = "نام عادت را وارد کنید."; return; }
   const goalRaw = $("#hGoal").value.trim();
   const goal = goalRaw === "" ? null : Number(goalRaw);
-  if (goal !== null && (!Number.isInteger(goal) || goal < 0 || goal > 3650)) { $("#hErr").textContent = "هدف باید عددی بین ۰ تا ۳۶۵۰ باشد."; return; }
+  if (goal !== null && (!Number.isInteger(goal) || goal < 0 || goal > 3650)) { $("#hErr").textContent = "هدف روزهای پیاپی باید بین ۰ تا ۳۶۵۰ باشد."; return; }
+  const target = Number($("#hTarget").value || 1);
+  if (!Number.isInteger(target) || target < 1 || target > 1000) { $("#hErr").textContent = "هدف روزانه باید بین ۱ تا ۱۰۰۰ باشد."; return; }
   const remind = $("#hRemOn").checked ? ($("#hRemTime").value || "08:00") : null;
-  const body = { name, description: $("#hDesc").value.trim(), kind: hForm.kind, goal, icon: hForm.icon, color: hForm.color, remind };
+  const category = $("#hCatNew").value.trim() || hForm.category || "سایر";
+  const htype = hForm.kind === "quit" ? "yesno" : hForm.htype;
+  const body = { name, description: $("#hDesc").value.trim(), kind: hForm.kind, goal, icon: hForm.icon, color: hForm.color, remind, htype, target: htype === "yesno" ? 1 : target, category };
   $("#hErr").textContent = "";
   $("#hSave").disabled = true;
   try {
-    if (hForm.id == null) {
-      await call("POST", "/api/habits", body);
-    } else {
-      await call("PATCH", "/api/habits/" + hForm.id, body);
-    }
+    if (hForm.id == null) await call("POST", "/api/habits", body);
+    else await call("PATCH", "/api/habits/" + hForm.id, body);
     closeSheets();
     await loadHabits();
   } catch (e) {
@@ -1578,40 +1687,45 @@ async function deleteHabit() {
 $("#hAdd").onclick = () => openHabitEditor(null);
 $("#hSave").onclick = saveHabit;
 $("#hDel").onclick = deleteHabit;
+$("#valSave").onclick = saveValue;
+$("#valInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveValue(); } });
 $("#hName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveHabit(); } });
 
 /* ---------- سرور نمایشی عادت‌ها (فقط بیرون از تلگرام) ---------- */
 let demoH = null;
 function demoDone(h, t) {
-  const logs = new Set(h.logs);
   const window = addIso(t, -364);
+  const keys = Object.keys(h.vals);
   if (h.kind === "quit") {
     const start = h.created > window ? h.created : window;
     const out = [];
-    for (let d = start; d <= t; d = addIso(d, 1)) if (!logs.has(d)) out.push(d);
+    for (let d = start; d <= t; d = addIso(d, 1)) if (!h.vals[d]) out.push(d);
     return out;
   }
-  return [...logs].filter((d) => d >= window).sort();
+  if (h.htype === "yesno") return keys.filter((d) => d >= window).sort();
+  return keys.filter((d) => d >= window && h.vals[d] >= h.target).sort();
 }
 function demoHabitApi(method, path, body) {
   const p = new URL(path, "http://demo.local").pathname;
   if (!demoH) {
     const t = todayIso();
+    const yes = (arr) => Object.fromEntries(arr.map((d) => [d, 1]));
     demoH = { next: 10, list: [
-      { id: 1, name: "نوشیدن آب", icon: "💧", color: "blue", description: "روزی دو لیتر", kind: "build", goal: 21, created: addIso(t, -30), logs: [addIso(t, -1), addIso(t, -2), addIso(t, -3), addIso(t, -5), addIso(t, -6), addIso(t, -9), addIso(t, -10)] },
-      { id: 2, name: "مطالعه", icon: "📖", color: "purple", description: "", kind: "build", goal: null, created: addIso(t, -30), logs: [addIso(t, -2), addIso(t, -4)] },
-      { id: 3, name: "سیگار", icon: "🚭", color: "rose", description: "بدون دود", kind: "quit", goal: 30, created: addIso(t, -12), logs: [addIso(t, -4)] },
+      { id: 1, name: "نوشیدن آب", icon: "💧", color: "blue", description: "روزی دو لیتر", kind: "build", htype: "step", target: 8, category: "سلامتی", goal: 21, created: addIso(t, -30), remind: "08:00", vals: { [addIso(t, -1)]: 6, [addIso(t, -2)]: 8, [addIso(t, -3)]: 8, [addIso(t, -5)]: 4, [t]: 3 } },
+      { id: 2, name: "مطالعه", icon: "📖", color: "purple", description: "", kind: "build", htype: "value", target: 10, category: "ذهن و روان", goal: null, created: addIso(t, -30), remind: null, vals: { [addIso(t, -2)]: 25, [addIso(t, -4)]: 12 } },
+      { id: 3, name: "سیگار", icon: "🚭", color: "rose", description: "بدون دود", kind: "quit", htype: "yesno", target: 1, category: "سلامتی", goal: 30, created: addIso(t, -12), remind: null, vals: yes([addIso(t, -4)]) },
     ] };
   }
   const out = (h) => {
-    const done = demoDone(h, todayIso());
-    return clone({ id: h.id, name: h.name, icon: h.icon, color: h.color, description: h.description, kind: h.kind, goal: h.goal, remind: h.remind || null, created: h.created, logs: h.logs.slice().sort(), done, done_today: done.includes(todayIso()) });
+    const t = todayIso();
+    const done = demoDone(h, t);
+    return clone({ id: h.id, name: h.name, icon: h.icon, color: h.color, description: h.description, kind: h.kind, goal: h.goal, remind: h.remind || null, htype: h.htype, target: h.target, category: h.category, created: h.created, logs: Object.keys(h.vals).sort(), values: h.vals, today_value: h.vals[t] || 0, done, done_today: done.includes(t) });
   };
   if (p === "/api/habits" && method === "GET") return { habits: demoH.list.map(out) };
   if (p === "/api/habits" && method === "POST") {
     const name = String((body && body.name) || "").trim();
     if (!name) throw fail(400, "bad_request");
-    const h = { id: demoH.next++, name: name.slice(0, 60), icon: body.icon || "⭐", color: body.color || "green", description: String(body.description || "").slice(0, 300), kind: body.kind || "build", goal: body.goal || null, remind: body.remind || null, created: todayIso(), logs: [] };
+    const h = { id: demoH.next++, name: name.slice(0, 60), icon: body.icon || "⭐", color: body.color || "green", description: String(body.description || "").slice(0, 300), kind: body.kind || "build", htype: body.htype || "yesno", target: body.target || 1, category: body.category || "سایر", goal: body.goal || null, remind: body.remind || null, created: todayIso(), vals: {} };
     demoH.list.push(h);
     return out(h);
   }
@@ -1620,13 +1734,14 @@ function demoHabitApi(method, path, body) {
     const h = demoH.list.find((x) => x.id === +m[1]);
     if (!h) throw fail(404, "not_found");
     if (m[2]) {
-      if (body.done) { if (!h.logs.includes(body.date)) h.logs.push(body.date); }
-      else h.logs = h.logs.filter((x) => x !== body.date);
+      if ("value" in body) { if (body.value > 0) h.vals[body.date] = body.value; else delete h.vals[body.date]; }
+      else if (body.done) h.vals[body.date] = 1;
+      else delete h.vals[body.date];
       return { ok: true };
     }
     if (method === "DELETE") { demoH.list = demoH.list.filter((x) => x !== h); return { ok: true }; }
     if (method === "PATCH") {
-      for (const k of ["name", "icon", "color", "description", "kind", "goal", "remind"]) if (k in body) h[k] = body[k];
+      for (const k of ["name", "icon", "color", "description", "kind", "goal", "remind", "htype", "target", "category"]) if (k in body) h[k] = body[k];
       return { ok: true };
     }
   }
@@ -1738,4 +1853,4 @@ async function boot() {
 boot();
 </script>
 </body>
-  </html>
+      </html>
