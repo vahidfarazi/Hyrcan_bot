@@ -70,6 +70,10 @@ async def init_db() -> None:
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS priority SMALLINT NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}'",
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subtasks JSONB NOT NULL DEFAULT '[]'::jsonb",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'not_started'",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS progress INT NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS rating INT NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS remind_at TIMESTAMPTZ",
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminded BOOLEAN NOT NULL DEFAULT FALSE",
             "CREATE INDEX IF NOT EXISTS tasks_day_idx ON tasks (chat_id, jy, jm, jd)",
@@ -152,12 +156,15 @@ async def close_db() -> None:
 
 
 # ---------- وظایف ----------
-TASK_COLS = "id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at, reminded, done"
+TASK_COLS = ("id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at, reminded, done, "
+             "status, owner, progress, rating")
+TASK_STATUSES = {"not_started", "in_progress", "done", "not_done"}  # آغاز نشده، در حال انجام، اتمام یافته، انجام نشده
 # ستون‌هایی که اجازهٔ تغییر دارند، همراه با نوع داده در SQL (نام ستون‌ها ثابت است و از ورودی کاربر نمی‌آید)
 UPDATABLE = {
     "text": "%s", "description": "%s", "priority": "%s", "done": "%s",
     "tags": "%s::text[]", "subtasks": "%s::jsonb",
     "jy": "%s", "jm": "%s", "jd": "%s", "remind_at": "%s", "reminded": "%s",
+    "status": "%s", "owner": "%s", "progress": "%s", "rating": "%s",
 }
 
 
@@ -200,12 +207,15 @@ async def get_task(chat_id: int, task_id: int):
 
 async def create_task(chat_id: int, jy: int, jm: int, jd: int, title: str, description: str = "",
                       priority: int = 0, tags: list | None = None, subtasks: list | None = None,
-                      remind_at=None) -> int:
+                      remind_at=None, owner: str = "", status: str = "not_started", rating: int = 0,
+                      progress: int = 0) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO tasks (chat_id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::text[], %s::jsonb, %s) RETURNING id",
-            (chat_id, jy, jm, jd, title, description, priority, tags or [], json.dumps(subtasks or []), remind_at),
+            "INSERT INTO tasks (chat_id, jy, jm, jd, text, description, priority, tags, subtasks, remind_at, "
+            "owner, status, done, rating, progress) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::text[], %s::jsonb, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (chat_id, jy, jm, jd, title, description, priority, tags or [], json.dumps(subtasks or []), remind_at,
+             owner, status, status == "done", rating, progress),
         )
         row = await cur.fetchone()
     return row[0]
@@ -429,13 +439,25 @@ def remind_at_for(y: int, m: int, d: int, hhmm: str) -> datetime:
     return datetime.combine(jalali_to_date(y, m, d), dtime(hh, mm), tzinfo=IRAN_TZ)
 
 
+def task_pct(status: str, subs: list, progress: int) -> int:
+    """درصد پیشرفت: اتمام = ۱۰۰، با زیرکار = درصد زیرکارهای انجام‌شده، وگرنه مقدار دستی."""
+    if status == "done":
+        return 100
+    if subs:
+        return round(sum(1 for s in subs if s.get("done")) * 100 / len(subs))
+    return progress or 0
+
+
 def task_json(row) -> dict:
-    tid, jy, jm, jd, title, desc, prio, tags, subs, remind_at, reminded, done = row
+    tid, jy, jm, jd, title, desc, prio, tags, subs, remind_at, reminded, done, status, owner, progress, rating = row
+    subs = list(subs or [])
     return {
         "id": tid, "y": jy, "m": jm, "d": jd, "t": title, "desc": desc or "", "prio": prio or 0,
-        "tags": list(tags or []), "subs": list(subs or []),
+        "tags": list(tags or []), "subs": subs,
         "remind": remind_at.astimezone(IRAN_TZ).strftime("%H:%M") if remind_at else None,
         "sent": bool(remind_at and reminded), "done": bool(done),
+        "status": status or "not_started", "owner": owner or "", "rating": rating or 0,
+        "pct": task_pct(status or "not_started", subs, progress or 0),
     }
 
 
@@ -546,6 +568,24 @@ def parse_fields(data: dict, partial: bool):
         if not isinstance(data["done"], bool):
             return None, "bad_request"
         f["done"] = data["done"]
+    if "status" in data:
+        if data["status"] not in TASK_STATUSES:
+            return None, "bad_request"
+        f["status"] = data["status"]
+    if "owner" in data:
+        if not isinstance(data["owner"], str) or len(data["owner"].strip()) > 60:
+            return None, "bad_request"
+        f["owner"] = data["owner"].strip()
+    if "progress" in data:
+        v = data["progress"]
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
+            return None, "bad_request"
+        f["progress"] = v
+    if "rating" in data:
+        v = data["rating"]
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 5:
+            return None, "bad_request"
+        f["rating"] = v
     if "remind" in data:
         v = clean_remind(data["remind"])
         if v is BAD:
@@ -577,9 +617,11 @@ async def api_create_task(request: web.Request) -> web.Response:
         remind_at = remind_at_for(y, m, d, f["remind"])
         if remind_at <= datetime.now(timezone.utc):
             return jerr(400, "reminder_past")
+    status = f.get("status", "not_started")
     task_id = await create_task(
         uid, y, m, d, f["title"], f.get("desc", ""), f.get("prio", 0),
         f.get("tags", []), f.get("subs", []), remind_at,
+        owner=f.get("owner", ""), status=status, rating=f.get("rating", 0), progress=f.get("progress", 0),
     )
     return web.json_response(task_json(await get_task(uid, task_id)))
 
@@ -604,9 +646,21 @@ async def api_update_task(request: web.Request) -> web.Response:
 
     changes = {}
     for name, col in (("title", "text"), ("desc", "description"), ("prio", "priority"),
-                      ("tags", "tags"), ("subs", "subtasks"), ("done", "done")):
+                      ("tags", "tags"), ("subs", "subtasks"), ("owner", "owner"),
+                      ("progress", "progress"), ("rating", "rating")):
         if name in f:
             changes[col] = f[name]
+    # وضعیت و «انجام شد» همیشه همگام‌اند
+    if "status" in f:
+        changes["status"] = f["status"]
+        changes["done"] = f["status"] == "done"
+        if f["status"] == "done":
+            changes["progress"] = 100
+    elif "done" in f:
+        changes["done"] = f["done"]
+        changes["status"] = "done" if f["done"] else "not_started"
+        if f["done"]:
+            changes["progress"] = 100
     moved = "date" in f
     y, m, d = f["date"] if moved else (cur["y"], cur["m"], cur["d"])
     if moved:
