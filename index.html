@@ -275,6 +275,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
 .hprog { font-size: 12px; opacity: .9; margin-top: 2px; }
 .suggest button.on { background: var(--accent); color: var(--accent-ink); border-style: solid; border-color: var(--accent); }
 .cmp-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.status-chip { padding: 2px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; background: var(--line); color: var(--muted); }
+.st-in_progress { background: color-mix(in srgb, #D97706 16%, transparent); color: #B45309; }
+.st-done { background: var(--soft); color: var(--accent); }
+.st-not_done { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.stars { color: #F5B301; font-size: 12px; letter-spacing: 1px; }
+.tprog { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.tprog .bar { flex: 1; height: 6px; }
+.tprog .bar > i { background: var(--accent); }
+.rate-row { display: flex; gap: 6px; }
+.rate-row button { font-size: 26px; line-height: 1; color: var(--line); }
+.rate-row button.on { color: #F5B301; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -302,6 +313,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
         <h2 id="dayTitle"></h2>
         <p class="progress-text" id="progressText"></p>
         <div class="bar"><i id="barFill"></i></div>
+        <div class="donut-row" id="dayDonut" style="margin-top:10px"></div>
       </div>
       <ul class="tasks" id="tasks"></ul>
       <div class="empty" id="empty" hidden><strong>برای این روز کاری ثبت نشده است.</strong>با دکمهٔ + یک کار جدید اضافه کنید.</div>
@@ -394,6 +406,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
       </div>
       <p class="hint" id="fRemHint" hidden>یادآور از طریق ربات تلگرام برایتان فرستاده می‌شود.</p>
 
+      <div class="lbl">وضعیت</div>
+      <div class="seg" id="fStatus">
+        <button type="button" data-st="not_started">آغاز نشده</button>
+        <button type="button" data-st="in_progress">در حال انجام</button>
+        <button type="button" data-st="done">اتمام یافته</button>
+        <button type="button" data-st="not_done">انجام نشده</button>
+      </div>
+      <div class="lbl">مالک کار</div>
+      <input class="input" id="fOwner" maxlength="60" placeholder="نام مسئول این کار" autocomplete="off">
+      <div class="lbl">امتیاز</div>
+      <div class="rate-row" id="fRating"></div>
+      <div class="lbl">درصد پیشرفت <span id="fProgVal" style="color:var(--ink)"></span></div>
+      <input type="range" id="fProg" min="0" max="100" step="5" value="0" style="width:100%;accent-color:var(--accent)">
+      <p class="hint" id="fProgHint"></p>
       <div class="lbl">زیرکارها (چک‌لیست)</div>
       <div id="fSubs"></div>
       <div class="sub-row"><input class="input sub-input" id="fSubNew" maxlength="120" placeholder="زیرکار جدید و Enter" autocomplete="off"><button class="x" id="fSubAdd" type="button" aria-label="افزودن زیرکار">+</button></div>
@@ -718,6 +744,14 @@ async function demoApi(method, path, body) {
     if ("tags" in b) f.tags = normTags(b.tags);
     if ("subs" in b) f.subs = normSubs(b.subs);
     if ("done" in b) f.done = !!b.done;
+    if ("status" in b) {
+      if (!["not_started", "in_progress", "done", "not_done"].includes(b.status)) throw fail(400, "bad_request");
+      f.status = b.status;
+      f.done = b.status === "done";
+    }
+    if ("owner" in b) f.owner = String(b.owner || "").trim().slice(0, 60);
+    if ("rating" in b) { if (!Number.isInteger(b.rating) || b.rating < 0 || b.rating > 5) throw fail(400, "bad_request"); f.rating = b.rating; }
+    if ("progress" in b) { if (!Number.isInteger(b.progress) || b.progress < 0 || b.progress > 100) throw fail(400, "bad_request"); f.progress = b.progress; }
     if ("remind" in b) { if (b.remind !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(b.remind)) throw fail(400, "bad_request"); f.remind = b.remind; }
     return f;
   };
@@ -835,6 +869,13 @@ function renderCalendar() {
 }
 
 /* ---------- ردیف وظیفه ---------- */
+const STATUS_LABEL = { not_started: "آغاز نشده", in_progress: "در حال انجام", done: "اتمام یافته", not_done: "انجام نشده" };
+function taskPct(x) {
+  if (x.pct != null) return x.pct;
+  if (x.done || x.status === "done") return 100;
+  if (x.subs && x.subs.length) return Math.round((x.subs.filter((s) => s.done).length * 100) / x.subs.length);
+  return x.progress || 0;
+}
 function renderRow(x, showDate) {
   const li = el("li", "task" + (x.done ? " done" : ""));
   const main = el("div", "task-main");
@@ -876,7 +917,19 @@ function renderRow(x, showDate) {
     b.onclick = (e) => { e.stopPropagation(); applyFilter(tg); };
     meta.append(b);
   });
+  const st = x.status || "not_started";
+  meta.append(el("span", "status-chip st-" + st, STATUS_LABEL[st]));
+  if (x.owner) meta.append(el("span", "m-item", "👤 " + x.owner));
+  if (x.rating) meta.append(el("span", "stars", "★".repeat(x.rating) + "☆".repeat(5 - x.rating)));
   if (meta.children.length) body.append(meta);
+  const pct = taskPct(x);
+  const pr = el("div", "tprog");
+  const bar = el("div", "bar");
+  const fill = el("i");
+  fill.style.width = pct + "%";
+  bar.append(fill);
+  pr.append(bar, el("span", "", fa(pct) + "٪"));
+  body.append(pr);
   main.append(chk, body);
   li.append(main);
 
@@ -906,6 +959,8 @@ function renderTasks() {
   $("#progressText").textContent = waiting ? "در حال بارگذاری…" : list.length ? fa(done) + " از " + fa(list.length) + " کار انجام شد" : "کاری ثبت نشده";
   $("#barFill").style.width = list.length ? (done / list.length) * 100 + "%" : "0";
   $("#empty").hidden = list.length > 0 || waiting;
+  const avg = list.length ? Math.round(list.reduce((a, x) => a + taskPct(x), 0) / list.length) : 0;
+  $("#dayDonut").innerHTML = list.length ? svgDonut(avg, "#1F6F54") + '<div class="dtext"><b>' + fa(avg) + '٪</b>میانگین پیشرفت کارهای این روز</div>' : "";
   const ul = $("#tasks");
   ul.innerHTML = "";
   list.forEach((x) => ul.appendChild(renderRow(x, false)));
@@ -1074,6 +1129,10 @@ function openEditor(task) {
     tags: task ? task.tags.slice() : [],
     remOn: !!(task && task.remind),
     remTime: task && task.remind ? task.remind : "09:00",
+    status: task && task.status ? task.status : "not_started",
+    owner: task && task.owner ? task.owner : "",
+    rating: task && task.rating ? task.rating : 0,
+    progress: task ? taskPct(task) : 0,
   };
   $("#sheetTitle").textContent = task ? "ویرایش کار" : "کار جدید";
   $("#addBtn").textContent = task ? "ذخیرهٔ تغییرات" : "افزودن کار";
@@ -1083,6 +1142,10 @@ function openEditor(task) {
   $("#fSubNew").value = "";
   $("#fTagNew").value = "";
   $("#fErr").textContent = "";
+  $("#fOwner").value = form.owner;
+  renderStatus();
+  renderRating();
+  renderProgress();
   renderFlags();
   renderFormDay();
   renderRemind();
@@ -1161,6 +1224,33 @@ function addFormTag(raw) {
   $("#fTagNew").value = "";
   renderFormTags();
 }
+function renderStatus() {
+  document.querySelectorAll("#fStatus button").forEach((b) => b.classList.toggle("on", b.dataset.st === form.status));
+}
+function renderRating() {
+  const box = $("#fRating");
+  box.innerHTML = "";
+  for (let i = 1; i <= 5; i++) {
+    const b = el("button", i <= form.rating ? "on" : "", "★");
+    b.type = "button";
+    b.setAttribute("aria-label", "امتیاز " + fa(i));
+    b.onclick = () => { form.rating = form.rating === i ? 0 : i; renderRating(); };
+    box.append(b);
+  }
+}
+function renderProgress() {
+  const hasSubs = form.subs.length > 0;
+  const slider = $("#fProg");
+  const shown = hasSubs ? Math.round((form.subs.filter((x) => x.done).length * 100) / form.subs.length) : form.progress;
+  slider.value = shown;
+  slider.disabled = hasSubs || form.status === "done";
+  $("#fProgVal").textContent = fa(shown) + "٪";
+  $("#fProgHint").textContent = hasSubs ? "درصد از روی زیرکارها محاسبه می‌شود." : form.status === "done" ? "کارهای اتمام‌یافته ۱۰۰٪ هستند." : "";
+}
+document.querySelectorAll("#fStatus button").forEach((b) => {
+  b.onclick = () => { form.status = b.dataset.st; if (form.status === "done") form.progress = 100; renderStatus(); renderProgress(); };
+});
+$("#fProg").addEventListener("input", (e) => { form.progress = Number(e.target.value); $("#fProgVal").textContent = fa(form.progress) + "٪"; });
 function renderFormTags() {
   if (!form) return;
   const box = $("#fTags");
@@ -1201,6 +1291,8 @@ async function saveForm() {
   const subs = form.subs.map((s) => ({ t: s.t.trim(), done: s.done })).filter((s) => s.t);
   const remind = form.remOn && form.remTime ? form.remTime : null;
   const desc = form.desc.trim();
+  form.owner = $("#fOwner").value.trim();
+  const hasSubs = subs.length > 0;
   const o = form.task;
   let method, path, body;
   if (o) {
@@ -1212,10 +1304,15 @@ async function saveForm() {
     if (!same(subs, o.subs.map((s) => ({ t: s.t, done: s.done })))) body.subs = subs;
     if (remind !== o.remind) body.remind = remind;
     if (j.y !== o.y || j.m !== o.m || j.d !== o.d) Object.assign(body, { y: j.y, m: j.m, d: j.d });
+    if (form.status !== o.status) body.status = form.status;
+    if (form.owner !== (o.owner || "")) body.owner = form.owner;
+    if (form.rating !== (o.rating || 0)) body.rating = form.rating;
+    if (!hasSubs && form.progress !== taskPct(o)) body.progress = form.progress;
     if (!Object.keys(body).length) { closeSheets(); return; }
     method = "PATCH"; path = "/api/tasks/" + o.id;
   } else {
-    body = { y: j.y, m: j.m, d: j.d, title, desc, prio: form.prio, tags: form.tags, subs, remind };
+    body = { y: j.y, m: j.m, d: j.d, title, desc, prio: form.prio, tags: form.tags, subs, remind, status: form.status, owner: form.owner, rating: form.rating };
+    if (!hasSubs) body.progress = form.progress;
     method = "POST"; path = "/api/tasks";
   }
   $("#addBtn").disabled = true;
@@ -2019,4 +2116,4 @@ async function boot() {
 boot();
 </script>
 </body>
-  </html>
+      </html>
