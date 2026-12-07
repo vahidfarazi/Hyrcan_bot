@@ -601,6 +601,12 @@ def parse_fields(data: dict, partial: bool):
     return f, None
 
 
+def status_from_subs(subs: list) -> str:
+    """وضعیت از روی زیرکارها (فقط وقتی زیرکار هست صدا زده شود)."""
+    n = sum(1 for x in subs if x.get("done"))
+    return "done" if n == len(subs) else ("in_progress" if n else "not_started")
+
+
 async def api_create_task(request: web.Request) -> web.Response:
     uid = request["user_id"]
     if not await has_access(uid):
@@ -617,10 +623,13 @@ async def api_create_task(request: web.Request) -> web.Response:
         remind_at = remind_at_for(y, m, d, f["remind"])
         if remind_at <= datetime.now(timezone.utc):
             return jerr(400, "reminder_past")
-    status = f.get("status", "not_started")
+    subs_c = f.get("subs", [])
+    status = f.get("status") or (status_from_subs(subs_c) if subs_c else "not_started")
+    if subs_c and status in ("done", "not_started"):
+        subs_c = [{"t": x["t"], "done": status == "done"} for x in subs_c]
     task_id = await create_task(
         uid, y, m, d, f["title"], f.get("desc", ""), f.get("prio", 0),
-        f.get("tags", []), f.get("subs", []), remind_at,
+        f.get("tags", []), subs_c, remind_at,
         owner=f.get("owner", ""), status=status, rating=f.get("rating", 0), progress=f.get("progress", 0),
     )
     return web.json_response(task_json(await get_task(uid, task_id)))
@@ -650,16 +659,26 @@ async def api_update_task(request: web.Request) -> web.Response:
                       ("progress", "progress"), ("rating", "rating")):
         if name in f:
             changes[col] = f[name]
-    # وضعیت و «انجام شد» همیشه همگام‌اند
+    # وضعیت، زیرکارها و «انجام شد» همیشه همگام‌اند
+    subs_now = f["subs"] if "subs" in f else cur["subs"]
     if "status" in f:
-        changes["status"] = f["status"]
-        changes["done"] = f["status"] == "done"
-        if f["status"] == "done":
+        status = f["status"]
+        if subs_now and status in ("done", "not_started"):
+            subs_now = [{"t": x["t"], "done": status == "done"} for x in subs_now]
+            changes["subtasks"] = subs_now
+        changes.update(status=status, done=status == "done")
+        if status == "done":
             changes["progress"] = 100
     elif "done" in f:
-        changes["done"] = f["done"]
-        changes["status"] = "done" if f["done"] else "not_started"
-        if f["done"]:
+        if subs_now:
+            subs_now = [{"t": x["t"], "done": f["done"]} for x in subs_now]
+            changes["subtasks"] = subs_now
+        changes.update(status="done" if f["done"] else "not_started", done=f["done"],
+                       progress=100 if f["done"] else 0)
+    elif "subs" in f and f["subs"]:
+        status = status_from_subs(f["subs"])
+        changes.update(status=status, done=status == "done")
+        if status == "done":
             changes["progress"] = 100
     moved = "date" in f
     y, m, d = f["date"] if moved else (cur["y"], cur["m"], cur["d"])
