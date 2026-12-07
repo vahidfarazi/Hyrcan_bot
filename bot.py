@@ -175,11 +175,36 @@ async def send_due_habit_reminders(app: Application) -> int:
     return sent
 
 
+async def send_monthly_reports(app: Application) -> int:
+    """گزارش ماه شمسی قبل را در روز اول ماه، ساعت ۹ به صبح به همهٔ کاربران عادت می‌فرستد. هر ماه یک بار."""
+    from datetime import datetime
+    from backend import build_monthly_report, mark_report_sent, pending_monthly_reports
+    from jalali import IRAN_TZ, gregorian_to_jalali
+
+    now = datetime.now(IRAN_TZ)
+    jy, jm, jd = gregorian_to_jalali(now.year, now.month, now.day)
+    if jd != 1 or now.hour < 9:
+        return 0
+    py, pm = (jy - 1, 12) if jm == 1 else (jy, jm - 1)
+    ym = f"{py}-{pm:02d}"
+    sent = 0
+    for chat_id in await pending_monthly_reports(ym):
+        try:
+            text = await build_monthly_report(chat_id, py, pm)
+            await app.bot.send_message(chat_id, text, reply_markup=launcher() if WEBAPP_URL else None)
+            sent += 1
+        except Exception as e:
+            print(f"ارسال گزارش ماهانه برای {chat_id} ناموفق بود:", e)
+        await mark_report_sent(ym, chat_id)  # حتی در خطا علامت می‌خورد تا پیام تکراری نرود
+    return sent
+
+
 async def reminder_loop(app: Application) -> None:
     while True:
         try:
             await send_due_reminders(app)
             await send_due_habit_reminders(app)
+            await send_monthly_reports(app)
         except asyncio.CancelledError:
             raise
         except Exception as e:
