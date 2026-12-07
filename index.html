@@ -1277,7 +1277,7 @@ const HICON_GROUPS = [
   ["طبیعت و حیوانات", ["🌱", "🌞", "🌙", "🌊", "⛰️", "🐶", "🐱", "🐟", "🐦", "🌸", "🍀", "🌳", "🐢", "🦋", "🐝", "🌵"]],
   ["خلاقیت و سرگرمی", ["🎨", "🎵", "🎹", "🎸", "📷", "✈️", "🎬", "🎁", "🍳", "🧁", "🍵", "🧶", "🪁", "🎭", "🖌️", "🎤"]],
 ];
-const HCATS = ["سلامتی", "رشد", "ایمان", "مالی", "هنر", "کاری", "ذهن و روان", "تناسب اندام", "آموزش", "خانواده", "ارتباطات", "روز", "شب", "سایر"];
+const HCATS = ["سلامتی", "رشد", "ایمان", "مالی", "هنر", "کاری", "ذهن و روان", "تناسب اندام", "آموزش", "تحصیلی", "خانواده", "ارتباطات", "روز", "شب", "سایر"];
 const TYPE_NOTE = {
   yesno: "ثبت یک‌بار در روز: انجام شد یا نشد.",
   step: "هر بار که انجام دادید یک واحد اضافه می‌شود تا به هدف روزانه برسید.",
@@ -1722,10 +1722,10 @@ function visibleHabits() { return hFilterCat ? habitState.filter((h) => (h.categ
 function renderFilter() {
   const box = $("#hFilter");
   if (!box) return;
-  const cats = [...new Set(habitState.map((h) => h.category || "سایر"))];
+  if (!habitState.length) { box.innerHTML = ""; return; }
+  const cats = [...new Set([...HCATS, ...habitState.map((h) => h.category || "سایر")])];
   if (hFilterCat && !cats.includes(hFilterCat)) hFilterCat = null;
   box.innerHTML = "";
-  if (cats.length < 2) return;
   const all = el("button", hFilterCat ? "" : "on", "همه");
   all.type = "button";
   all.onclick = () => { hFilterCat = null; renderHabits(); };
