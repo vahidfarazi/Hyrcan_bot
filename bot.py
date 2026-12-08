@@ -8,7 +8,7 @@ import html
 
 from telegram import InlineKeyboardButton as Btn
 from telegram import InlineKeyboardMarkup, MenuButtonWebApp, ReplyKeyboardRemove, Update, WebAppInfo
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from backend import (
     ADMIN_ID,
@@ -23,7 +23,7 @@ from backend import (
     revoke_key,
     start_web,
 )
-from jalali import fa
+from jalali import MONTHS, fa
 
 OPEN_TEXT = "📱 باز کردن اپ"
 PRIO_EMOJI = {1: "🔴", 2: "🟠", 3: "🟡", 4: "🟢", 5: "🔵"}
@@ -75,23 +75,65 @@ async def my_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ---------- دستورهای مخصوص صاحب ربات ----------
+def days_keyboard():
+    return InlineKeyboardMarkup([
+        [Btn("۷ روز", callback_data="nk:7"), Btn("۳۰ روز", callback_data="nk:30"), Btn("۹۰ روز", callback_data="nk:90")],
+        [Btn("۱۸۰ روز", callback_data="nk:180"), Btn("۳۶۵ روز", callback_data="nk:365")],
+        [Btn("✏️ تعداد روز دلخواه", callback_data="nk:custom")],
+    ])
+
+
+async def issue_key(message, days: int):
+    key = await create_key(days, None)
+    await message.reply_text(
+        f"🔑 کلید {fa(days)} روزه ساخته شد:\n\n<code>{key}</code>\n\nبرای کپی، روی کلید بزنید.",
+        parse_mode="HTML")
+
+
 async def new_key_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         await other_messages(update, context)
         return
     args = context.args
-    if not args or not args[0].isdigit() or not 1 <= int(args[0]) <= 3650:
+    if not args:
+        await update.effective_message.reply_text(
+            "مدت اشتراک کلید را انتخاب کنید:", reply_markup=days_keyboard())
+        return
+    if not args[0].isdigit() or not 1 <= int(args[0]) <= 3650:
         await update.message.reply_text(
-            "مثال:\n/newkey 30\n/newkey 30 علی رضایی\n(عدد = تعداد روزهای اشتراک؛ اسم خریدار اختیاری است)"
-        )
+            "مثال:\n/newkey 30\n/newkey 30 علی رضایی\n(عدد = تعداد روزهای اشتراک؛ اسم خریدار اختیاری است)")
         return
     days = int(args[0])
     note = " ".join(args[1:])[:100] or None
     key = await create_key(days, note)
     await update.message.reply_text(
         f"🔑 کلید {fa(days)} روزه ساخته شد:\n\n<code>{key}</code>\n\nبرای کپی، روی کلید بزنید.",
-        parse_mode="HTML",
-    )
+        parse_mode="HTML")
+
+
+async def on_license_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not is_admin(update):
+        await query.answer()
+        return
+    await query.answer()
+    choice = query.data.split(":", 1)[1]
+    if choice == "custom":
+        context.user_data["await_days"] = True
+        await query.message.reply_text("تعداد روز اشتراک را به عدد بنویسید (۱ تا ۳۶۵۰):")
+        return
+    await issue_key(query.message, int(choice))
+
+
+async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.pop("await_days", False) and is_admin(update):
+        txt = (update.message.text or "").strip()
+        if txt.isdigit() and 1 <= int(txt) <= 3650:
+            await issue_key(update.message, int(txt))
+        else:
+            await update.message.reply_text("عدد معتبر نیست. دوباره /newkey را بزنید.")
+        return
+    await other_messages(update, context)
 
 
 async def keys_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -205,11 +247,43 @@ async def reminder_loop(app: Application) -> None:
             await send_due_reminders(app)
             await send_due_habit_reminders(app)
             await send_monthly_reports(app)
+            await send_overdue_digests(app)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print("خطا در حلقهٔ یادآور:", e)
         await asyncio.sleep(20)
+
+
+# ---------- کارهای عقب‌افتاده ----------
+def overdue_digest_text(items: list, today_label: str) -> str:
+    lines = []
+    for _tid, text, y, m, d in items[:10]:
+        lines.append(f"• {text}  ({fa(d)} {MONTHS[m - 1]})")
+    more = f"\n… و {fa(len(items) - 10)} کار دیگر" if len(items) > 10 else ""
+    return f"⏰ {fa(len(items))} کار عقب‌افتاده دارید:\n\n" + "\n".join(lines) + more + "\n\nبرای ثبت انجام، اپ را باز کنید."
+
+
+async def send_overdue_digests(app: Application) -> int:
+    """روزی یک بار، بعد از ساعت ۹ صبح، کارهای انجام‌نشدهٔ گذشته را خلاصه می‌کند."""
+    from datetime import datetime
+    from backend import claim_overdue_digest, overdue_tasks_for_digest
+    from jalali import IRAN_TZ, gregorian_to_jalali
+
+    now = datetime.now(IRAN_TZ)
+    if now.hour < 9:
+        return 0
+    jy, jm, jd = gregorian_to_jalali(now.year, now.month, now.day)
+    sent = 0
+    for chat_id, items in (await overdue_tasks_for_digest(jy, jm, jd)).items():
+        if not await claim_overdue_digest(chat_id, now.date()):
+            continue
+        try:
+            await app.bot.send_message(chat_id, overdue_digest_text(items, ""), reply_markup=launcher() if WEBAPP_URL else None)
+            sent += 1
+        except Exception as e:
+            print(f"ارسال خلاصهٔ کارهای عقب‌افتاده برای {chat_id} ناموفق بود:", e)
+    return sent
 
 
 # ---------- راه‌اندازی ----------
@@ -250,6 +324,8 @@ def main():
     app.add_handler(CommandHandler("newkey", new_key_cmd, filters=private))
     app.add_handler(CommandHandler("keys", keys_cmd, filters=private))
     app.add_handler(CommandHandler("revoke", revoke_cmd, filters=private))
+    app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
+    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, other_messages))
     app.run_polling()
 
