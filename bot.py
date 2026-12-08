@@ -9,6 +9,7 @@ import html
 from telegram import InlineKeyboardButton as Btn
 from telegram import (
     BotCommand,
+    ReplyKeyboardMarkup,
     BotCommandScopeChat,
     InlineKeyboardMarkup,
     MenuButtonWebApp,
@@ -66,12 +67,21 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if message is None:
         return
-    await message.reply_text("پلنر آماده است ✅", reply_markup=ReplyKeyboardRemove())
+    markup = admin_reply_kb() if is_admin(update) else ReplyKeyboardRemove()
+    await message.reply_text("پلنر آماده است ✅", reply_markup=markup)
     await send_launcher(
         update,
         "برای ورود به پلنر، روی دکمهٔ زیر بزنید.\n\n"
         "هر وقت خواستید، دکمهٔ «پلنر» کنار کادر نوشتن هم اپ را باز می‌کند.",
     )
+
+
+ADMIN_BUTTON = "🛠 پنل مدیریت"
+
+
+def admin_reply_kb():
+    """دکمهٔ ثابت پنل مدیریت زیر کادر نوشتن (فقط برای ادمین)."""
+    return ReplyKeyboardMarkup([[ADMIN_BUTTON]], resize_keyboard=True, is_persistent=True)
 
 
 def admin_menu_kb():
@@ -449,6 +459,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
     app.add_handler(CallbackQueryHandler(on_key_admin, pattern=r"^k(l|v|x|e|r|c)(:|$)"))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
+    app.add_handler(MessageHandler(private & filters.Text([ADMIN_BUTTON]), admin_cmd))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, other_messages))
     app.run_polling()
 
