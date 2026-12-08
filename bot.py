@@ -19,6 +19,8 @@ from backend import (
     create_key,
     date_text,
     init_db,
+    extend_key,
+    get_key,
     list_keys,
     revoke_key,
     start_web,
@@ -136,27 +138,88 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await other_messages(update, context)
 
 
+def key_row_label(row) -> str:
+    lid, key, days, note, used_by, expires_at, revoked = row
+    mark = "🚫" if revoked else ("👤" if used_by else "🟢")
+    return f"#{lid} · {fa(days)} روز {mark}"
+
+
+async def show_keys_list(query_or_msg, edit: bool):
+    rows = await list_keys()
+    if not rows:
+        text, kb = "هنوز کلیدی نساخته‌اید. با /newkey شروع کنید.", None
+    else:
+        text = "🔑 کلیدها (جدیدترین‌ها). برای دیدن جزئیات، روی هر کلید بزنید:"
+        kb = InlineKeyboardMarkup([[Btn(key_row_label(r), callback_data=f"kv:{r[0]}")] for r in rows])
+    if edit:
+        await query_or_msg.edit_message_text(text, reply_markup=kb)
+    else:
+        await query_or_msg.reply_text(text, reply_markup=kb)
+
+
+def key_detail(row):
+    lid, key, days, note, used_by, expires_at, revoked = row
+    if revoked:
+        status = "🚫 باطل‌شده"
+    elif used_by:
+        status = f"👤 فعال برای {used_by} تا {date_text(expires_at)}"
+    else:
+        status = "🟢 استفاده‌نشده"
+    text = f"🔑 کلید #{lid}\n<code>{key}</code>\n\nمدت: {fa(days)} روز\nوضعیت: {status}"
+    if note:
+        text += f"\nخریدار: {html.escape(note)}"
+    rows = []
+    if not revoked:
+        rows.append([Btn("➕ تمدید", callback_data=f"kx:{lid}"), Btn("🚫 باطل کردن", callback_data=f"kr:{lid}")])
+    rows.append([Btn("🔙 فهرست کلیدها", callback_data="kl")])
+    return text, InlineKeyboardMarkup(rows)
+
+
 async def keys_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         await other_messages(update, context)
         return
-    rows = await list_keys()
-    if not rows:
-        await update.message.reply_text("هنوز کلیدی نساخته‌اید. با /newkey 30 شروع کنید.")
+    await show_keys_list(update.effective_message, edit=False)
+
+
+async def on_key_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """مدیریت کلیدها با دکمه: فهرست، جزئیات، تمدید، باطل کردن."""
+    query = update.callback_query
+    await query.answer()
+    if not ADMIN_ID or query.from_user.id != ADMIN_ID:
         return
-    lines = []
-    for lid, key, days, note, used_by, expires_at, revoked in rows:
-        if revoked:
-            status = "🚫 باطل‌شده"
-        elif used_by:
-            status = f"👤 {used_by} تا {date_text(expires_at)}"
-        else:
-            status = "🟢 استفاده‌نشده"
-        line = f"#{lid} <code>{key}</code> — {days} روز — {status}"
-        if note:
-            line += f"\n    📝 {html.escape(note)}"
-        lines.append(line)
-    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+    parts = query.data.split(":")
+    action = parts[0]
+    if action == "kl":
+        await show_keys_list(query, edit=True)
+        return
+    lid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    row = await get_key(lid) if lid is not None else None
+    if row is None:
+        await show_keys_list(query, edit=True)
+        return
+    if action == "kx":
+        kb = InlineKeyboardMarkup([
+            [Btn("۷ روز", callback_data=f"ke:{lid}:7"), Btn("۳۰ روز", callback_data=f"ke:{lid}:30")],
+            [Btn("۹۰ روز", callback_data=f"ke:{lid}:90"), Btn("۳۶۵ روز", callback_data=f"ke:{lid}:365")],
+            [Btn("🔙 برگشت", callback_data=f"kv:{lid}")],
+        ])
+        await query.edit_message_text(f"کلید #{lid} چند روز تمدید شود؟", reply_markup=kb)
+        return
+    if action == "ke":
+        days = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        if days and await extend_key(lid, days):
+            row = await get_key(lid)
+    elif action == "kr":
+        kb = InlineKeyboardMarkup([[Btn("✅ بله، باطل کن", callback_data=f"kc:{lid}"),
+                                    Btn("انصراف", callback_data=f"kv:{lid}")]])
+        await query.edit_message_text(f"کلید #{lid} باطل شود؟ دسترسی صاحبش فوراً قطع می‌شود.", reply_markup=kb)
+        return
+    elif action == "kc":
+        await revoke_key(lid)
+        row = await get_key(lid)
+    text, kb = key_detail(row)
+    await query.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
 
 
 async def revoke_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -325,6 +388,7 @@ def main():
     app.add_handler(CommandHandler("keys", keys_cmd, filters=private))
     app.add_handler(CommandHandler("revoke", revoke_cmd, filters=private))
     app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
+    app.add_handler(CallbackQueryHandler(on_key_admin, pattern=r"^k(l|v|x|e|r|c)(:|$)"))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, other_messages))
     app.run_polling()
