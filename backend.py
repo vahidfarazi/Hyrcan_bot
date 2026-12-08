@@ -319,6 +319,25 @@ async def use_key(chat_id: int, key: str):
     return row[0] if row else None
 
 
+async def get_key(license_id: int):
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id, license_key, days, note, used_by, expires_at, revoked FROM licenses WHERE id=%s",
+            (license_id,))
+        return await cur.fetchone()
+
+
+async def extend_key(license_id: int, days: int) -> bool:
+    """مدت کلید را زیاد می‌کند. اگر کلید استفاده شده باشد، پایان اشتراک هم به همان اندازه جلو می‌رود."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "UPDATE licenses SET days = days + %s, "
+            "expires_at = CASE WHEN expires_at IS NULL THEN NULL ELSE expires_at + (%s * INTERVAL '1 day') END "
+            "WHERE id=%s AND NOT revoked RETURNING id",
+            (days, days, license_id))
+        return bool(await cur.fetchone())
+
+
 async def list_keys(limit: int = 15):
     async with pool.connection() as conn:
         cur = await conn.execute(
