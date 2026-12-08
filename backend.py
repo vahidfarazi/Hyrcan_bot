@@ -21,7 +21,7 @@ from jalali import IRAN_TZ, MONTHS, fa, gregorian_to_jalali, jalali_to_date, mon
 TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or 0)  # شناسهٔ عددی تلگرام صاحب ربات
-SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT", "")  # مثلاً @my_support (اختیاری)
+SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT", "@VahidFarazi") or "@VahidFarazi"  # خرید و تمدید اشتراک
 _railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
 WEBAPP_URL = (
     os.environ.get("WEBAPP_URL") or (f"https://{_railway_domain}" if _railway_domain else "")
