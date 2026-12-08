@@ -7,7 +7,15 @@ import asyncio
 import html
 
 from telegram import InlineKeyboardButton as Btn
-from telegram import InlineKeyboardMarkup, MenuButtonWebApp, ReplyKeyboardRemove, Update, WebAppInfo
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    ReplyKeyboardRemove,
+    Update,
+    WebAppInfo,
+)
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from backend import (
@@ -64,6 +72,36 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "برای ورود به پلنر، روی دکمهٔ زیر بزنید.\n\n"
         "هر وقت خواستید، دکمهٔ «پلنر» کنار کادر نوشتن هم اپ را باز می‌کند.",
     )
+
+
+def admin_menu_kb():
+    return InlineKeyboardMarkup([
+        [Btn("🔑 ساخت کلید جدید", callback_data="am:newkey")],
+        [Btn("📋 فهرست کلیدها و مدیریت", callback_data="am:keys")],
+        [Btn("🆔 شناسهٔ من", callback_data="am:myid")],
+    ])
+
+
+async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await other_messages(update, context)
+        return
+    await update.effective_message.reply_text("🛠 پنل مدیریت:", reply_markup=admin_menu_kb())
+
+
+async def on_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """دکمه‌های پنل مدیریت (فقط ادمین)."""
+    query = update.callback_query
+    await query.answer()
+    if not ADMIN_ID or query.from_user.id != ADMIN_ID:
+        return
+    action = query.data.split(":")[1]
+    if action == "newkey":
+        await query.edit_message_text("مدت اشتراک کلید را انتخاب کنید:", reply_markup=days_keyboard())
+    elif action == "keys":
+        await show_keys_list(query, edit=True)
+    elif action == "myid":
+        await query.message.reply_text(f"شناسهٔ عددی شما:\n<code>{query.from_user.id}</code>", parse_mode="HTML")
 
 
 async def other_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -362,10 +400,29 @@ async def set_menu_button(app: Application) -> None:
         print("تنظیم دکمهٔ منو ناموفق بود:", e)
 
 
+ADMIN_COMMANDS = [
+    BotCommand("admin", "پنل مدیریت"),
+    BotCommand("newkey", "ساخت کلید اشتراک"),
+    BotCommand("keys", "فهرست کلیدها"),
+    BotCommand("myid", "شناسهٔ تلگرام من"),
+]
+
+
+async def set_admin_commands(app: Application) -> None:
+    """فهرست دستورها در منوی «/» فقط برای ادمین نمایش داده می‌شود."""
+    if not ADMIN_ID:
+        return
+    try:
+        await app.bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+    except Exception as e:
+        print("تنظیم دستورهای ادمین ناموفق بود:", e)
+
+
 async def on_start(app: Application) -> None:
     app.bot_data["web_runner"] = await start_web()
     await init_db()
     await set_menu_button(app)
+    await set_admin_commands(app)
     app.bot_data["reminder_task"] = asyncio.create_task(reminder_loop(app))
 
 
@@ -386,6 +443,8 @@ def main():
     app.add_handler(CommandHandler("myid", my_id, filters=private))
     app.add_handler(CommandHandler("newkey", new_key_cmd, filters=private))
     app.add_handler(CommandHandler("keys", keys_cmd, filters=private))
+    app.add_handler(CommandHandler("admin", admin_cmd, filters=private))
+    app.add_handler(CallbackQueryHandler(on_admin_menu, pattern=r"^am:"))
     app.add_handler(CommandHandler("revoke", revoke_cmd, filters=private))
     app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
     app.add_handler(CallbackQueryHandler(on_key_admin, pattern=r"^k(l|v|x|e|r|c)(:|$)"))
