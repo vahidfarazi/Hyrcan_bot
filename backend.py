@@ -332,7 +332,8 @@ async def extend_key(license_id: int, days: int) -> bool:
     async with pool.connection() as conn:
         cur = await conn.execute(
             "UPDATE licenses SET days = days + %s, "
-            "expires_at = CASE WHEN expires_at IS NULL THEN NULL ELSE expires_at + (%s * INTERVAL '1 day') END "
+            "expires_at = CASE WHEN expires_at IS NULL THEN NULL "
+            "ELSE GREATEST(expires_at, now()) + (%s * INTERVAL '1 day') END "
             "WHERE id=%s AND NOT revoked RETURNING id",
             (days, days, license_id))
         return bool(await cur.fetchone())
