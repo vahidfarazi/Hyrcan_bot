@@ -115,6 +115,13 @@ async def init_db() -> None:
         ):
             await conn.execute(ddl)
         await conn.execute(
+            """CREATE TABLE IF NOT EXISTS overdue_digest_sent (
+                chat_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                PRIMARY KEY (chat_id, day)
+            )"""
+        )
+        await conn.execute(
             """CREATE TABLE IF NOT EXISTS habit_reminder_sent (
                 habit_id BIGINT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
                 day DATE NOT NULL,
@@ -1158,6 +1165,32 @@ async def build_monthly_report(chat_id: int, jy: int, jm: int) -> str:
         return head + "\n\nعادتی در این ماه ثبت نشده است."
     avg = round(sum(rates) / len(rates))
     return head + "\n\n" + "\n".join(lines) + f"\n\nمیانگین انجام: {fa(avg)}٪"
+
+
+async def overdue_tasks_for_digest(jy: int, jm: int, jd: int) -> dict[int, list]:
+    """کارهای انجام‌نشده با تاریخ گذشته، برای کاربرانی که اشتراک فعال دارند. {chat_id: [(id, متن, y, m, d)]}"""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT chat_id, id, text, jy, jm, jd FROM tasks WHERE NOT done "
+            "AND (jy, jm, jd) < (%s, %s, %s) ORDER BY chat_id, jy, jm, jd, id", (jy, jm, jd))
+        rows = await cur.fetchall()
+    grouped: dict[int, list] = {}
+    for chat_id, tid, text, y, m, d in rows:
+        grouped.setdefault(chat_id, []).append((tid, text, y, m, d))
+    result = {}
+    for chat_id, items in grouped.items():
+        if await has_access(chat_id):
+            result[chat_id] = items
+    return result
+
+
+async def claim_overdue_digest(chat_id: int, day: date) -> bool:
+    """خلاصهٔ کارهای عقب‌افتاده امروز برای این کاربر قبلاً فرستاده شده؟ اگر نه، علامت می‌زند و True می‌دهد."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "INSERT INTO overdue_digest_sent (chat_id, day) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING 1",
+            (chat_id, day))
+        return bool(await cur.fetchone())
 
 
 async def index_page(request: web.Request) -> web.StreamResponse:
