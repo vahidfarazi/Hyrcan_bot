@@ -92,9 +92,18 @@ def admin_menu_kb():
     ])
 
 
+def admin_problem() -> str:
+    if not ADMIN_ID:
+        return "⚠️ متغیر ADMIN_ID در Railway تنظیم نشده است، برای همین هیچ حسابی ادمین نیست."
+    return "⚠️ این حساب ادمین نیست. شناسهٔ ADMIN_ID تنظیم‌شده با شناسهٔ شما یکی نیست."
+
+
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
-        await other_messages(update, context)
+        uid = update.effective_user.id if update.effective_user else "?"
+        await update.effective_message.reply_text(
+            f"{admin_problem()}\nشناسهٔ شما: {uid}")
+        print(f"[پنل] دسترسی ادمین رد شد برای {uid}; ADMIN_ID={ADMIN_ID}", flush=True)
         return
     await update.effective_message.reply_text("🛠 پنل مدیریت:", reply_markup=admin_menu_kb())
 
@@ -104,6 +113,7 @@ async def on_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     if not ADMIN_ID or query.from_user.id != ADMIN_ID:
+        await query.message.reply_text(f"{admin_problem()}\nشناسهٔ شما: {query.from_user.id}")
         return
     action = query.data.split(":")[1]
     if action == "newkey":
@@ -458,8 +468,8 @@ def main():
     app.add_handler(CommandHandler("revoke", revoke_cmd, filters=private))
     app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
     app.add_handler(CallbackQueryHandler(on_key_admin, pattern=r"^k(l|v|x|e|r|c)(:|$)"))
-    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
     app.add_handler(MessageHandler(private & filters.Text([ADMIN_BUTTON]), admin_cmd))
+    app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, other_messages))
     app.run_polling()
 
