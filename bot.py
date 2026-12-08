@@ -5,6 +5,7 @@
 """
 import asyncio
 import html
+from datetime import datetime, timezone
 
 from telegram import InlineKeyboardButton as Btn
 from telegram import (
@@ -219,6 +220,8 @@ def key_detail(row):
     lid, key, days, note, used_by, expires_at, revoked = row
     if revoked:
         status = "🚫 باطل‌شده"
+    elif used_by and expires_at and expires_at < datetime.now(timezone.utc):
+        status = f"⌛️ منقضی شده (از {used_by}، پایان {date_text(expires_at)}). با تمدید دوباره فعال می‌شود"
     elif used_by:
         status = f"👤 فعال برای {used_by} تا {date_text(expires_at)}"
     else:
