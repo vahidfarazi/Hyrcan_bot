@@ -338,6 +338,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
   <section class="screen" id="s-account" aria-label="اشتراک">
     <div class="head"><h1 class="title">اشتراک</h1></div>
     <p class="sub-status"><strong id="subTitle">فعال است</strong><span id="subLine"></span></p>
+    <p class="note" id="subSupport" style="margin-top:14px"></p>
     <div class="field">
       <label for="keyInput">کلید جدید برای تمدید</label>
       <input class="input ltr" id="keyInput" placeholder="HYR-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false">
@@ -2016,6 +2017,9 @@ function demoHabitApi(method, path, body) {
 
 /* ---------- اشتراک ---------- */
 function renderAccount() {
+  const sup = (me && me.support) || "@VahidFarazi";
+  const isAdmin = !!(me && me.admin);
+  $("#subSupport").textContent = isAdmin ? "" : "برای خرید یا تمدید اشتراک، به حساب تلگرام " + sup + " پیام دهید.";
   if (!LIVE) {
     const end = addDays(todayDt, 29);
     $("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
@@ -2119,4 +2123,4 @@ async function boot() {
 boot();
 </script>
 </body>
-                                                                                                                                                                                                                                       </html>
+                                                                                                                                                                                                                                           </html>
