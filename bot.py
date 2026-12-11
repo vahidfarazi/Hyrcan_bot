@@ -22,6 +22,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from backend import (
     ADMIN_ID,
+    BOT_API_BASE,
     TOKEN,
     WEBAPP_URL,
     claim_due_reminders,
@@ -460,7 +461,11 @@ async def on_stop(app: Application) -> None:
 
 
 def main():
-    app = Application.builder().token(TOKEN).post_init(on_start).post_shutdown(on_stop).build()
+    print(f"[ربات] API: {BOT_API_BASE or 'تلگرام (پیش‌فرض)'} | طول توکن: {len(TOKEN)} | شناسهٔ ربات: {TOKEN.split(':')[0]}", flush=True)
+    builder = Application.builder().token(TOKEN)
+    if BOT_API_BASE:
+        builder = builder.base_url(BOT_API_BASE)  # مثلاً https://tapi.bale.ai/bot برای بله
+    app = builder.post_init(on_start).post_shutdown(on_stop).build()
     private = filters.ChatType.PRIVATE
     app.add_handler(CommandHandler("start", start, filters=private))
     app.add_handler(CommandHandler("myid", my_id, filters=private))
