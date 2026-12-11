@@ -18,7 +18,13 @@ from jalali import IRAN_TZ, MONTHS, fa, gregorian_to_jalali, jalali_to_date, mon
 # ======================================================================
 # تنظیمات
 # ======================================================================
-TOKEN = os.environ["BOT_TOKEN"]
+TOKEN = os.environ["BOT_TOKEN"].strip()  # فاصله یا خط جدید از کپی موبایل
+# تلگرام: پیش‌فرض. بله: https://tapi.bale.ai/bot
+BOT_API_BASE = os.environ.get("BOT_API_BASE", "").strip().rstrip("/")  # بدون / اضافه در انتها
+if BOT_API_BASE and not BOT_API_BASE.endswith("/bot"):
+    BOT_API_BASE = BOT_API_BASE + "/bot"
+# روش امضای مینی‌اپ: telegram (پیش‌فرض) یا bot_id_prefix (در صورت نیاز بله)
+WEBAPP_AUTH = os.environ.get("WEBAPP_AUTH", "telegram").strip()
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or 0)  # شناسهٔ عددی تلگرام صاحب ربات
 SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT", "@VahidFarazi") or "@VahidFarazi"  # خرید و تمدید اشتراک
@@ -385,7 +391,11 @@ def verify_init_data(init_data: str, token: str = TOKEN, max_age: int = 86400, n
         received = pairs.pop("hash", None)
         if not received:
             return None
-        check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        if WEBAPP_AUTH == "bot_id_prefix":
+            pairs.pop("signature", None)
+            check = f"{token.split(':')[0]}:WebAppData\n" + "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        else:
+            check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
         secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
         expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, received):
