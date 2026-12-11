@@ -4,6 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>پلنر هیرکان</title>
+<script>
+/* نمایشگر خطا و نسخه: برای عیب‌یابی داخل بله. بعد از رفع مشکل حذف می‌شود. */
+(function () {
+  var APP_VERSION = "19";
+  function box() {
+    var d = document.getElementById("dbgBox");
+    if (!d) {
+      d = document.createElement("div");
+      d.id = "dbgBox";
+      d.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;background:#0f172a;color:#e2e8f0;font:11px/1.5 monospace;padding:6px 8px;max-height:35%;overflow:auto;direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all";
+      (document.documentElement || document.body).appendChild(d);
+    }
+    return d;
+  }
+  function log(m, bad) {
+    var d = box();
+    var line = document.createElement("div");
+    line.textContent = (bad ? "ERR " : "") + m;
+    if (bad) line.style.color = "#fca5a5";
+    d.appendChild(line);
+  }
+  window.dbgLog = log;
+  log("app v" + APP_VERSION + " | " + location.hostname);
+  window.addEventListener("error", function (e) { log("JS: " + e.message + " (line " + (e.lineno || "?") + ")", true); });
+  window.addEventListener("unhandledrejection", function (e) { log("PROMISE: " + ((e.reason && e.reason.message) || e.reason), true); });
+})();
+</script>
 <script defer src="https://tapi.bale.ai/js/webapp.js"></script>
 <style>
 :root {
@@ -1909,4 +1936,253 @@ function svgMulti(series, labels) {
   return out + "</svg>";
 }
 function openCompare() {
-  if (!hcSel) hcSel = habitState.slice(0,
+  if (!hcSel) hcSel = habitState.slice(0, 3).map((h) => h.id);
+  $("#hCompare").classList.add("on");
+  $("#hCompare").scrollTop = 0;
+  renderCompare();
+}
+function renderCompare() {
+  const list = $("#hcList");
+  list.innerHTML = "";
+  habitState.forEach((h) => {
+    const row = el("label", "cmp-row");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = hcSel.includes(h.id);
+    cb.style.accentColor = HCOL[h.color] || HCOL.green;
+    cb.onchange = () => {
+      if (cb.checked) {
+        if (hcSel.length >= 5) { cb.checked = false; toast("حداکثر ۵ عادت می‌توانید انتخاب کنید"); return; }
+        hcSel.push(h.id);
+      } else hcSel = hcSel.filter((x) => x !== h.id);
+      renderCompare();
+    };
+    row.append(cb, el("span", "", h.icon + " " + h.name));
+    list.append(row);
+  });
+  const sel = habitState.filter((h) => hcSel.includes(h.id));
+  const legend = $("#hcLegend");
+  legend.innerHTML = "";
+  if (!sel.length) { $("#hcChart").innerHTML = '<div class="empty">عادتی انتخاب نشده است.</div>'; return; }
+  const series = sel.map((h) => { const m = monthSeriesPct(h, 6); return { vals: m.vals, labels: m.labels, color: HCOL[h.color] || HCOL.green, name: h.name }; });
+  $("#hcChart").innerHTML = svgMulti(series, series[0].labels);
+  series.forEach((s) => { const d = el("span", "", "● " + s.name + "   "); d.style.color = s.color; d.style.fontWeight = "700"; legend.append(d); });
+}
+$("#hCmp").onclick = openCompare;
+$("#hcBack").onclick = () => $("#hCompare").classList.remove("on");
+
+/* ---------- یادآورهای چندگانه ---------- */
+function renderReminds() {
+  const box = $("#hRemList");
+  box.innerHTML = "";
+  hForm.reminds.forEach((t, i) => {
+    const row = el("div", "sub-row");
+    const inp = document.createElement("input");
+    inp.type = "time";
+    inp.className = "input time";
+    inp.value = t;
+    inp.onchange = () => { hForm.reminds[i] = inp.value || "08:00"; };
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.setAttribute("aria-label", "حذف یادآور");
+    x.onclick = () => { hForm.reminds.splice(i, 1); renderReminds(); };
+    row.append(inp, x);
+    box.append(row);
+  });
+  if (!hForm.reminds.length) box.append(el("p", "hint", "برای این عادت یادآوری تعیین نشده است."));
+  $("#hRemAdd").disabled = hForm.reminds.length >= 5;
+}
+$("#hRemAdd").onclick = () => { if (hForm && hForm.reminds.length < 5) { hForm.reminds.push("12:00"); renderReminds(); } };
+document.querySelectorAll("#hGPeriod button").forEach((b) => {
+  b.onclick = () => { if (hForm) { hForm.gperiod = b.dataset.gp; renderHabitPickers(); } };
+});
+
+/* ---------- سرور نمایشی عادت‌ها (فقط بیرون از تلگرام) ---------- */
+let demoH = null;
+function demoDone(h, t) {
+  const window = addIso(t, -364);
+  const keys = Object.keys(h.vals);
+  if (h.kind === "quit") {
+    const start = h.created > window ? h.created : window;
+    const out = [];
+    for (let d = start; d <= t; d = addIso(d, 1)) if (!h.vals[d]) out.push(d);
+    return out;
+  }
+  if (h.htype === "yesno") return keys.filter((d) => d >= window).sort();
+  return keys.filter((d) => d >= window && h.vals[d] >= h.target).sort();
+}
+function demoHabitApi(method, path, body) {
+  const p = new URL(path, "http://demo.local").pathname;
+  if (!demoH) {
+    const t = todayIso();
+    const yes = (arr) => Object.fromEntries(arr.map((d) => [d, 1]));
+    demoH = { next: 10, list: [
+      { id: 1, name: "نوشیدن آب", icon: "💧", color: "blue", description: "روزی دو لیتر", kind: "build", htype: "step", target: 8, category: "سلامتی", goal: 21, created: addIso(t, -30), remind: "08:00", vals: { [addIso(t, -1)]: 6, [addIso(t, -2)]: 8, [addIso(t, -3)]: 8, [addIso(t, -5)]: 4, [t]: 3 } },
+      { id: 2, name: "مطالعه", icon: "📖", color: "purple", description: "", kind: "build", htype: "value", target: 10, category: "ذهن و روان", goal: null, created: addIso(t, -30), remind: null, vals: { [addIso(t, -2)]: 25, [addIso(t, -4)]: 12 } },
+      { id: 3, name: "سیگار", icon: "🚭", color: "rose", description: "بدون دود", kind: "quit", htype: "yesno", target: 1, category: "سلامتی", goal: 30, created: addIso(t, -12), remind: null, vals: yes([addIso(t, -4)]) },
+    ] };
+  }
+  const out = (h) => {
+    const t = todayIso();
+    const done = demoDone(h, t);
+    return clone({ id: h.id, name: h.name, icon: h.icon, color: h.color, description: h.description, kind: h.kind, goal: h.goal, goal_period: h.goal_period || "none", remind: h.remind || null, htype: h.htype, target: h.target, category: h.category, created: h.created, logs: Object.keys(h.vals).sort(), values: h.vals, today_value: h.vals[t] || 0, done, done_today: done.includes(t) });
+  };
+  if (p === "/api/habits" && method === "GET") return { habits: demoH.list.map(out) };
+  if (p === "/api/habits" && method === "POST") {
+    const name = String((body && body.name) || "").trim();
+    if (!name) throw fail(400, "bad_request");
+    const h = { id: demoH.next++, name: name.slice(0, 60), icon: body.icon || "⭐", color: body.color || "green", description: String(body.description || "").slice(0, 300), kind: body.kind || "build", htype: body.htype || "yesno", target: body.target || 1, category: body.category || "سایر", goal: body.goal || null, goal_period: body.goal_period || "none", remind: Array.isArray(body.remind) ? (body.remind.length ? body.remind.slice().sort().join(",") : null) : (body.remind || null), created: todayIso(), vals: {} };
+    demoH.list.push(h);
+    return out(h);
+  }
+  const m = p.match(/^\/api\/habits\/(\d+)(\/log)?$/);
+  if (m) {
+    const h = demoH.list.find((x) => x.id === +m[1]);
+    if (!h) throw fail(404, "not_found");
+    if (m[2]) {
+      if ("value" in body) { if (body.value > 0) h.vals[body.date] = body.value; else delete h.vals[body.date]; }
+      else if (body.done) h.vals[body.date] = 1;
+      else delete h.vals[body.date];
+      return { ok: true };
+    }
+    if (method === "DELETE") { demoH.list = demoH.list.filter((x) => x !== h); return { ok: true }; }
+    if (method === "PATCH") {
+      for (const k of ["name", "icon", "color", "description", "kind", "goal", "goal_period", "remind", "htype", "target", "category"]) {
+        if (!(k in body)) continue;
+        h[k] = k === "remind" && Array.isArray(body[k]) ? (body[k].length ? body[k].slice().sort().join(",") : null) : body[k];
+      }
+      return { ok: true };
+    }
+  }
+  throw fail(404, "not_found");
+}
+
+/* ---------- اشتراک ---------- */
+function renderAccount() {
+  const sup = (me && me.support) || "@VahidFarazi";
+  const isAdmin = !!(me && me.admin);
+  $("#subSupport").textContent = isAdmin ? "" : "برای خرید یا تمدید اشتراک، به حساب تلگرام " + sup + " پیام دهید.";
+  if (!LIVE) {
+    const end = addDays(todayDt, 29);
+    $("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
+    return;
+  }
+  if (me && me.admin) {
+    $("#subTitle").textContent = "ادمین";
+    $("#subLine").textContent = "دسترسی نامحدود";
+  } else if (me) {
+    $("#subTitle").textContent = "فعال است";
+    $("#subLine").textContent = "تا " + me.expires + " (" + fa(me.days_left) + " روز مانده)";
+  }
+}
+$("#keyInput").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
+$("#keyBtn").onclick = async () => {
+  if (!LIVE) return toast("این فقط پیش‌نمایش است و کلید ثبت نمی‌شود");
+  const k = $("#keyInput").value.trim().toUpperCase();
+  if (!k) return;
+  $("#keyBtn").disabled = true;
+  try {
+    await call("POST", "/api/activate", { key: k });
+    me = await call("GET", "/api/me");
+    $("#keyInput").value = "";
+    renderAccount();
+    toast("اشتراک تمدید شد");
+  } catch (e) {
+    if (e.status === 400) toast("کلید نامعتبر است یا قبلاً استفاده شده.");
+    else handleError(e);
+  } finally { $("#keyBtn").disabled = false; }
+};
+
+/* ---------- ورود با کلید ---------- */
+$("#lockKey").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
+async function activateFromLock() {
+  const k = $("#lockKey").value.trim().toUpperCase();
+  if (!k) return;
+  $("#lockBtn").disabled = true;
+  $("#lockErr").textContent = "";
+  try {
+    await call("POST", "/api/activate", { key: k });
+    me = await call("GET", "/api/me");
+    startApp();
+  } catch (e) {
+    if (e.status === 400) $("#lockErr").textContent = "کلید نامعتبر است یا قبلاً استفاده شده.";
+    else if (e.status === 429) $("#lockErr").textContent = "تلاش‌های ناموفق زیاد بود. چند دقیقهٔ دیگر دوباره امتحان کنید.";
+    else if (e.status === 401) showFatal("نشست شما معتبر نیست. اپ را دوباره از داخل ربات باز کنید.");
+    else $("#lockErr").textContent = "ارتباط با سرور برقرار نشد.";
+  } finally { $("#lockBtn").disabled = false; }
+}
+$("#lockBtn").onclick = activateFromLock;
+$("#lockKey").addEventListener("keydown", (e) => { if (e.key === "Enter") activateFromLock(); });
+
+/* ---------- اتصال دکمه‌ها ---------- */
+$("#fab").onclick = () => openEditor(null);
+$("#addBtn").onclick = saveForm;
+$("#delBtn").onclick = deleteForm;
+$("#fDay").onclick = openPicker;
+document.querySelectorAll("[data-quick]").forEach((b) => {
+  b.onclick = () => { form.date = addDays(todayDt, +b.dataset.quick); renderFormDay(); };
+});
+$("#fRemOn").onchange = (e) => { form.remOn = e.target.checked; renderRemind(); };
+$("#fRemTime").onchange = (e) => { form.remTime = e.target.value || "09:00"; };
+$("#fSubAdd").onclick = addFormSub;
+$("#fSubNew").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFormSub(); } });
+$("#fTagNew").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === "," || e.key === "،") { e.preventDefault(); addFormTag($("#fTagNew").value); }
+});
+$("#fTitle").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveForm(); } });
+$("#prevM").onclick = () => go(firstOfMonth(addDays(view, -1)));
+$("#nextM").onclick = () => go(firstOfMonth(addDays(view, 32)));
+$("#goToday").onclick = () => go(firstOfMonth(todayDt));
+$("#filterBtn").onclick = () => (filterTag ? clearFilter(false) : openTagSheet());
+$("#filterClear").onclick = () => clearFilter(false);
+document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
+
+/* ---------- شروع ---------- */
+function startApp() {
+  chrome(true);
+  showTab("planner");
+  renderAccount();
+  renderHabits();
+  renderCalendar();
+  renderTasks();
+  loadMonth(view);
+}
+function getWebApp() {
+  return (window.Telegram && window.Telegram.WebApp) || (window.Bale && window.Bale.WebApp) || (window.bale && window.bale.WebApp) || null;
+}
+// اگر SDK نیامد، داده‌های ورود گاهی در آدرس صفحه (hash یا query) است
+function readInitFromUrl() {
+  const p = new URLSearchParams((location.hash || "").replace(/^#/, "") + "&" + (location.search || "").replace(/^\?/, ""));
+  return p.get("tgWebAppData") || p.get("initData") || "";
+}
+async function boot() {
+  let app = null, init = "";
+  const tries = DEMO ? 3 : 30;            // نمایشی: زود نشان بده؛ سرور اصلی: تا ~۶ ثانیه منتظر SDK بماند
+  for (let i = 0; i < tries; i++) {
+    app = getWebApp();
+    init = (app && app.initData) || readInitFromUrl();
+    if (init) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  TGAPP = app;
+  INIT = init;
+  LIVE = !!init;
+  try { if (TGAPP && TGAPP.ready) { TGAPP.ready(); TGAPP.expand(); } } catch (e) {}
+  if (!LIVE && !DEMO) {
+    showFatal("برای ورود، اپ را از دکمهٔ «پلنر» کنار کادر نوشتن یا از دکمهٔ «باز کردن اپ» در پیام ربات باز کنید.");
+    return;
+  }
+  if (!LIVE) { startApp(); return; }      // نسخهٔ نمایشی (فایل محلی)
+  showFatal("در حال بارگذاری…");
+  try {
+    me = await call("GET", "/api/me");
+  } catch (e) {
+    showFatal(e.status === 401 ? "نشست شما معتبر نیست. اپ را دوباره از داخل ربات باز کنید." : "ارتباط با سرور برقرار نشد. اپ را دوباره باز کنید.");
+    return;
+  }
+  if (me.access) startApp(); else showLock();
+}
+boot();
+</script>
+</body>
+      </html>
