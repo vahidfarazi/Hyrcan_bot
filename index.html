@@ -1418,7 +1418,7 @@ function renderHabits() {
   const grid = $("#hgrid");
   grid.innerHTML = "";
   const t = todayIso();
-  renderFilter();
+  renderHabitFilter();
   const doneCount = habitState.filter((h) => h.done.includes(t)).length;
   $("#hSub").textContent = habitState.length ? fa(doneCount) + " از " + fa(habitState.length) + " عادت امروز انجام شد" : "";
   if (!habitState.length) {
@@ -1828,7 +1828,7 @@ $("#hName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.prev
 
 /* ---------- فیلتر دسته‌بندی ---------- */
 function visibleHabits() { return hFilterCat ? habitState.filter((h) => (h.category || "سایر") === hFilterCat) : habitState; }
-function renderFilter() {
+function renderHabitFilter() {
   const box = $("#hFilter");
   if (!box) return;
   if (!habitState.length) { box.innerHTML = ""; return; }
@@ -2150,4 +2150,4 @@ async function boot() {
 boot();
 </script>
 </body>
-                                                                 </html>
+  </html>
