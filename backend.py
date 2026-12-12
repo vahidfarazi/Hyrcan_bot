@@ -1,5 +1,7 @@
 """بک‌اند: تنظیمات، دیتابیس، کلیدهای اشتراک و API مینی‌اپ."""
 import calendar
+import csv
+import io
 import hashlib
 import hmac
 import json
@@ -10,7 +12,7 @@ import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from urllib.parse import parse_qsl
 
-from aiohttp import web
+from aiohttp import ClientSession, FormData, web
 from psycopg_pool import AsyncConnectionPool
 
 from jalali import IRAN_TZ, MONTHS, fa, gregorian_to_jalali, jalali_to_date, month_length
@@ -1223,6 +1225,95 @@ async def claim_overdue_digest(chat_id: int, day: date) -> bool:
         return bool(await cur.fetchone())
 
 
+# ======================================================================
+# خروجی اکسل (CSV با BOM برای باز شدن درست فارسی در اکسل) و ارسال به چت کاربر
+# ======================================================================
+TASK_STATUS_FA = {"not_started": "آغاز نشده", "in_progress": "در حال انجام", "done": "اتمام یافته", "not_done": "انجام نشده"}
+PRIO_FA = ["بدون اولویت", "قرمز", "نارنجی", "زرد", "سبز", "آبی"]
+
+
+def _csv_bytes(header: list, rows: list) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    for r in rows:
+        w.writerow(r)
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+async def send_document(chat_id: int, filename: str, data: bytes, caption: str) -> bool:
+    """فایل را از طریق API همان پیام‌رسان (تلگرام یا بله) به چت کاربر می‌فرستد."""
+    base = BOT_API_BASE or "https://api.telegram.org/bot"
+    url = f"{base}{TOKEN}/sendDocument"
+    form = FormData()
+    form.add_field("chat_id", str(chat_id))
+    form.add_field("caption", caption[:1000])
+    form.add_field("document", data, filename=filename, content_type="text/csv")
+    try:
+        async with ClientSession() as session:
+            async with session.post(url, data=form, timeout=30) as resp:
+                body = await resp.json(content_type=None)
+                return bool(isinstance(body, dict) and body.get("ok"))
+    except Exception as e:
+        print("ارسال فایل خروجی ناموفق بود:", e, flush=True)
+        return False
+
+
+async def api_export_tasks(request: web.Request) -> web.Response:
+    uid = request["user_id"]
+    if not await has_access(uid):
+        return jerr(403, "no_access")
+    cy, cm, _ = gregorian_to_jalali(*today_iran().timetuple()[:3])
+    try:
+        y = int(request.query.get("y", cy))
+        m = int(request.query.get("m", cm))
+    except ValueError:
+        return jerr(400, "bad_request")
+    if not (1300 <= y <= 1600 and 1 <= m <= 12):
+        return jerr(400, "bad_request")
+    rows = []
+    for raw in await get_month_tasks(uid, y, m):
+        t = task_json(raw)
+        subs = " | ".join(("✓ " if x.get("done") else "✗ ") + x.get("t", "") for x in t["subs"])
+        rows.append([
+            f"{t['y']:04d}/{t['m']:02d}/{t['d']:02d}", t["t"], t["desc"], PRIO_FA[t["prio"] or 0],
+            TASK_STATUS_FA.get(t["status"], t["status"]), t["owner"], t["rating"], t["pct"],
+            "، ".join(t["tags"]), subs, t["remind"] or "",
+        ])
+    header = ["تاریخ", "عنوان", "توضیحات", "اولویت", "وضعیت", "مالک", "امتیاز", "درصد پیشرفت",
+              "برچسب‌ها", "زیرکارها", "یادآور"]
+    data = _csv_bytes(header, rows)
+    ok = await send_document(uid, f"vazaif-{y}-{m:02d}.csv", data,
+                             f"📊 خروجی وظایف {MONTHS[m - 1]} {fa(y)} ({fa(len(rows))} کار)")
+    return web.json_response({"ok": True}) if ok else jerr(502, "send_failed")
+
+
+async def api_export_habits(request: web.Request) -> web.Response:
+    uid = request["user_id"]
+    if not await has_access(uid):
+        return jerr(403, "no_access")
+    today = today_iran()
+    by: dict[int, dict] = {}
+    for hid, day, val in await get_habit_logs(uid):
+        by.setdefault(hid, {})[day] = val
+    rows = []
+    for r in await get_habits(uid):
+        h = habit_json(r, by.get(r[0], {}), today)
+        goal = h["goal"] or ""
+        rows.append([
+            h["name"], h["category"], "ترک عادت" if h["kind"] == "quit" else "ساختن عادت",
+            {"yesno": "بله/خیر", "step": "قدم‌به‌قدم", "value": "مقدار دلخواه"}.get(h["htype"], h["htype"]),
+            h["target"], goal, h["goal_period"], h["streak"], h["best"], len(h["done"]),
+            "بله" if h["done_today"] else "خیر", h["remind"] or "", h["description"],
+        ])
+    header = ["عادت", "دسته", "نوع", "روش ثبت", "هدف روزانه", "هدف دوره‌ای", "دوره هدف",
+              "زنجیره جاری", "بهترین زنجیره", "روزهای انجام (۳۶۵ روز)", "امروز انجام شد", "یادآور", "توضیحات"]
+    data = _csv_bytes(header, rows)
+    ok = await send_document(uid, f"habits-{today.isoformat()}.csv", data,
+                             f"📊 خروجی عادت‌ها ({fa(len(rows))} عادت)")
+    return web.json_response({"ok": True}) if ok else jerr(502, "send_failed")
+
+
 async def index_page(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(INDEX_PATH, headers={"Cache-Control": "no-cache"})
 
@@ -1240,6 +1331,8 @@ def create_web_app() -> web.Application:
         web.post("/api/activate", api_activate),
         web.get("/api/tasks", api_list_tasks),
         web.get("/api/tags", api_list_tags),
+        web.post("/api/export/tasks", api_export_tasks),
+        web.post("/api/export/habits", api_export_habits),
         web.get("/api/habits", api_list_habits),
         web.post("/api/habits", api_create_habit),
         web.patch("/api/habits/{id}", api_update_habit),
