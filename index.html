@@ -609,6 +609,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .task-body:fo
 const $ = (s) => document.querySelector(s);
 const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+const SUPPORT_TEXT = "برای خرید یا تمدید اشتراک به @farazivahid در بله پیام بدهید.";
 let TGAPP = null;          // شیء SDK پیام‌رسان (بعد از بارگذاری در boot پر می‌شود)
 let INIT = "";             // داده‌های ورود امضاشده
 // نسخهٔ نمایشی: هر جایی بیرون از سرور اصلی (Railway) مثل پیش‌نمایش یا فایل محلی
@@ -849,15 +850,7 @@ function showTab(name) {
 function showFatal(msg) { chrome(false); closeSheets(); $("#fatalText").textContent = msg; show("s-fatal"); }
 function showLock() {
   chrome(false);
-  const sp = $("#lockSupport");
-  sp.textContent = "";
-  if (me && me.support) {
-    sp.append("برای خرید اشتراک: ");
-    const id = document.createElement("bdi");   // یوزرنیم لاتین درست و چپ‌به‌راست دیده شود
-    id.dir = "ltr";
-    id.textContent = me.support;
-    sp.append(id);
-  }
+  $("#lockSupport").textContent = SUPPORT_TEXT;
   $("#lockErr").textContent = "";
   $("#lockKey").value = "";
   show("s-lock");
@@ -2033,7 +2026,7 @@ function demoHabitApi(method, path, body) {
 /* ---------- اشتراک ---------- */
 function renderAccount() {
   const isAdmin = !!(me && me.admin);
-  $("#subSupport").textContent = isAdmin ? "" : "برای خرید یا تمدید اشتراک به @farazivahid در بله پیام بدهید.";
+  $("#subSupport").textContent = isAdmin ? "" : SUPPORT_TEXT;
   if (!LIVE) {
     const end = addDays(todayDt, 29);
     $("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
@@ -2157,4 +2150,4 @@ async function boot() {
 boot();
 </script>
 </body>
-        </html>
+                                                                 </html>
