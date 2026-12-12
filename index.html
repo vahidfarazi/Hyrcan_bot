@@ -4,33 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>پلنر هیرکان</title>
-<script>
-/* نمایشگر خطا و نسخه: برای عیب‌یابی داخل بله. بعد از رفع مشکل حذف می‌شود. */
-(function () {
-  var APP_VERSION = "19";
-  function box() {
-    var d = document.getElementById("dbgBox");
-    if (!d) {
-      d = document.createElement("div");
-      d.id = "dbgBox";
-      d.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;background:#0f172a;color:#e2e8f0;font:11px/1.5 monospace;padding:6px 8px;max-height:35%;overflow:auto;direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all";
-      (document.documentElement || document.body).appendChild(d);
-    }
-    return d;
-  }
-  function log(m, bad) {
-    var d = box();
-    var line = document.createElement("div");
-    line.textContent = (bad ? "ERR " : "") + m;
-    if (bad) line.style.color = "#fca5a5";
-    d.appendChild(line);
-  }
-  window.dbgLog = log;
-  log("app v" + APP_VERSION + " | " + location.hostname);
-  window.addEventListener("error", function (e) { log("JS: " + e.message + " (line " + (e.lineno || "?") + ")", true); });
-  window.addEventListener("unhandledrejection", function (e) { log("PROMISE: " + ((e.reason && e.reason.message) || e.reason), true); });
-})();
-</script>
 <script defer src="https://tapi.bale.ai/js/webapp.js"></script>
 <style>
 :root {
@@ -2059,9 +2032,8 @@ function demoHabitApi(method, path, body) {
 
 /* ---------- اشتراک ---------- */
 function renderAccount() {
-  const sup = (me && me.support) || "@VahidFarazi";
   const isAdmin = !!(me && me.admin);
-  $("#subSupport").textContent = isAdmin ? "" : "برای خرید یا تمدید اشتراک، به حساب تلگرام " + sup + " پیام دهید.";
+  $("#subSupport").textContent = isAdmin ? "" : "برای خرید یا تمدید اشتراک به @farazivahid در بله پیام بدهید.";
   if (!LIVE) {
     const end = addDays(todayDt, 29);
     $("#subLine").textContent = "تا " + label(end) + " " + fa(jp(end).y) + " (" + fa(29) + " روز مانده)";
@@ -2185,4 +2157,4 @@ async function boot() {
 boot();
 </script>
 </body>
-      </html>
+        </html>
