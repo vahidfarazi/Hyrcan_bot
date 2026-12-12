@@ -69,16 +69,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if message is None:
         return
-    markup = admin_reply_kb() if is_admin(update) else ReplyKeyboardRemove()
-    await message.reply_text("پلنر آماده است ✅", reply_markup=markup)
-    await send_launcher(
-        update,
-        "برای ورود به پلنر، روی دکمهٔ زیر بزنید.\n\n"
-        "هر وقت خواستید، دکمهٔ «پلنر» کنار کادر نوشتن هم اپ را باز می‌کند.",
-    )
+    await message.reply_text("پلنر آماده است ✅", reply_markup=reply_kb(is_admin(update)))
+    await send_launcher(update, "برای ورود به پلنر، دکمهٔ «📋 پلنر» پایین صفحه یا دکمهٔ زیر را بزنید.")
+
+
+async def planner_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """دکمهٔ ثابت «📋 پلنر» پایین صفحه: اپ را با دکمهٔ مخصوص باز می‌کند (کار در بله و تلگرام)."""
+    await send_launcher(update, "برای ورود به پلنر، روی دکمهٔ زیر بزنید.")
 
 
 ADMIN_BUTTON = "🛠 پنل مدیریت"
+
+
+PLANNER_BUTTON = "📋 پلنر"
+
+
+def reply_kb(admin: bool):
+    """دکمه‌های ثابت پایین صفحه: برای همه «پلنر»، برای ادمین «پنل مدیریت» هم."""
+    rows = [[PLANNER_BUTTON]]
+    if admin:
+        rows.append([ADMIN_BUTTON])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 
 def admin_reply_kb():
@@ -414,7 +425,7 @@ async def send_overdue_digests(app: Application) -> int:
 # ---------- راه‌اندازی ----------
 async def set_menu_button(app: Application) -> None:
     """دکمهٔ «پلنر» کنار کادر نوشتن که همیشه در دسترس است و مینی‌اپ را باز می‌کند."""
-    if not WEBAPP_URL:
+    if not WEBAPP_URL or BOT_API_BASE:  # بله این دستور را پشتیبانی نمی‌کند؛ فقط تلگرام
         return
     try:
         await app.bot.set_chat_menu_button(
@@ -476,6 +487,7 @@ def main():
     app.add_handler(CommandHandler("revoke", revoke_cmd, filters=private))
     app.add_handler(CallbackQueryHandler(on_license_button, pattern=r"^nk:"))
     app.add_handler(CallbackQueryHandler(on_key_admin, pattern=r"^k(l|v|x|e|r|c)(:|$)"))
+    app.add_handler(MessageHandler(private & filters.Text([PLANNER_BUTTON]), planner_button))
     app.add_handler(MessageHandler(private & filters.Text([ADMIN_BUTTON]), admin_cmd))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, admin_text))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, other_messages))
